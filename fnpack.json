@@ -29,18 +29,6 @@
       "is_docker": false,
       "service_port": "8888",
       "releases": {
-        "1.0.0-16": {
-          "changelog": "跟随上游 Hindsight 1.0.0-16。原生运行，不依赖 Docker；内置 PostgreSQL 与向量检索，onnx 语义嵌入 + flashrank 重排；含官方管理控制台（需系统已装 Node.js 20 以上）；支持飞牛应用备份与恢复。",
-          "updated_at": "2026-10-18",
-          "os_min_version": "1.1.0",
-          "packages": {
-            "x86": {
-              "download_url": "https://github.com/aaiuh/hindsight-fnos/releases/download/v1.0.0-16/Hindsight-1.0.0-16-x86.fpk",
-              "sha256": "2b6a3b324a5fc9d630fba6a399943270fe0a73a6b8de4f11d0322987f7a392f6",
-              "size": 68200
-            }
-          }
-        },
         "1.0.0-17": {
           "changelog": "新增「资源占用」设置：安装向导或应用设置里可指定本应用最多用几个 CPU 核心，留空则按本机实际核数自动折半（至少留 1 核给系统）。限制通过 cgroup CPU 配额实现，写入与检索时不再占满整机；设为 0 或填到不小于本机核数即为不限制。另：运行时版本与包版本解耦，今后只改脚本时升级不必重下 620 MB 运行时。",
           "updated_at": "2026-10-20",
@@ -146,6 +134,18 @@
               "download_url": "https://github.com/aaiuh/hindsight-fnos/releases/download/v1.2.3/Hindsight-1.2.3-x86.fpk",
               "sha256": "fac49cb0f3874521f08b31148c3aefdf069a38cc0fc35115ebd9fa82af9b111d",
               "size": 71376
+            }
+          }
+        },
+        "1.3.0": {
+          "changelog": "跟随上游 Hindsight 1.3.0。原生运行，不依赖 Docker；内置 PostgreSQL 与向量检索，onnx 语义嵌入 + flashrank 重排；含官方管理控制台（需系统已装 Node.js 20 以上）；支持飞牛应用备份与恢复。",
+          "updated_at": "2026-11-29",
+          "os_min_version": "1.1.0",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/aaiuh/hindsight-fnos/releases/download/v1.3.0/Hindsight-1.3.0-x86.fpk",
+              "sha256": "1b822b2983b3e071cdc749c410923e30db749472ed60a191a6c83a8ed339fbef",
+              "size": 71298
             }
           }
         }
