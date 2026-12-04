@@ -3,9 +3,15 @@
 ### 用法：build_fpk.sh <version> <运行时 tar.zst> <输出目录>
 set -euo pipefail
 
-VER="${1:?用法: build_fpk.sh <version> <runtime.tar.zst> <outdir>}"
+VER="${1:?用法: build_fpk.sh <version> <runtime.tar.zst> <outdir> [arch]}"
 RUNTIME_TAR="${2:?缺少运行时包}"
 OUT="${3:?缺少输出目录}"
+# ARCH: x86 | arm，必须与运行时包架构一致
+ARCH="${4:-${ARCH:-x86}}"
+case "$ARCH" in
+    x86|arm) ;;
+    *) echo "未知 ARCH: $ARCH（只支持 x86 / arm）" >&2; exit 1 ;;
+esac
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PKG="$ROOT/pkg"
@@ -34,6 +40,7 @@ cp -a "$PKG" "$STAGE"
 trap 'rm -rf "$STAGE"' EXIT
 
 sed -i "s|__VERSION__|$VER|g"        "$STAGE/manifest"
+sed -i "s|^platform=.*|platform=\"$ARCH\"|" "$STAGE/manifest"
 sed -i "s|__VERSION__|$VER|g"        "$STAGE/cmd/install_callback"
 sed -i "s|__RUNTIME_FILE__|$RUNTIME_FILE|g" "$STAGE/cmd/install_callback"
 sed -i "s|__RUNTIME_VER__|$RUNTIME_VER|g" "$STAGE/cmd/install_callback"
@@ -59,6 +66,11 @@ cat > "$APP/INSTALL-NOTES.txt" <<'EOS'
 Hindsight 飞牛原生版
 ====================
 
+【架构】
+
+  本包为 ARCHPLACEHOLDER 架构（x86 = Intel/AMD，arm = ARM64 设备）。
+  请确认与 NAS 架构一致。
+
 【安装前请先确认依赖】
 
   管理界面需要 Node.js 20 及以上（建议 22 / 24），本应用不随包携带。
@@ -82,6 +94,7 @@ Hindsight 飞牛原生版
 备份：「应用中心 → 创建备份」勾选本应用。
 备份前会自动停服务，保证 PostgreSQL 数据一致。
 EOS
+sed -i "s|ARCHPLACEHOLDER|$ARCH|g" "$APP/INSTALL-NOTES.txt"
 ( cd "$APP" && tar -czf "$STAGE/app.tgz" * )
 rm -rf "$APP"
 
@@ -94,7 +107,7 @@ else
 fi
 echo "[fpk] app.tgz md5=$TGZ_MD5"
 
-FPK="$OUT/Hindsight-${VER}-x86.fpk"
+FPK="$OUT/Hindsight-${VER}-${ARCH}.fpk"
 rm -f "$FPK"
 # 必须是 gzip 压缩的 tar：所有能装成功的 fpk 开头都是 1f 8b。
 # 未压缩的纯 tar 会被应用中心判成 10111（ErrCodePackageException）。

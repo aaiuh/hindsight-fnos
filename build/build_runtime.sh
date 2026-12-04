@@ -10,6 +10,13 @@ OUT="${2:?缺少输出目录}"
 PIP_VER="${PIP_VER:-$VER}"
 ZSTD_LEVEL="${ZSTD_LEVEL:-15}"
 PY_VER="${PY_VER:-3.12}"
+# ARCH: x86 | arm。决定控制台从哪个镜像平台取、产物后缀与 SBOM 里的架构标注。
+ARCH="${ARCH:-x86}"
+case "$ARCH" in
+    x86) PLATFORM="linux/amd64"; ARCH_SUFFIX="" ;;
+    arm) PLATFORM="linux/arm64"; ARCH_SUFFIX="-arm" ;;
+    *) echo "未知 ARCH: $ARCH（只支持 x86 / arm）" >&2; exit 1 ;;
+esac
 
 OUT="$(cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")"
 RUNTIME="$OUT/runtime"
@@ -67,7 +74,7 @@ say "取官方管理控制台（upstream 镜像内的 control-plane，原样复�
 # 优先用与 API 同版本号的镜像标签，保证构建可复现；没有该标签才退回 latest
 CP_IMAGE="${CP_IMAGE:-ghcr.io/vectorize-io/hindsight:${PIP_VER}}"
 if command -v docker >/dev/null 2>&1; then
-    if ! docker pull -q "$CP_IMAGE" >/dev/null 2>&1; then
+    if ! docker pull -q --platform "$PLATFORM" "$CP_IMAGE" >/dev/null 2>&1; then
         # 退回 latest 会让"同一个版本号"的产物随上游漂移，破坏可复现性。
         # 构建需要可复现：没有对应标签就失败，除非显式允许。
         if [ "${HINDSIGHT_ALLOW_LATEST:-0}" != "1" ]; then
@@ -77,9 +84,9 @@ if command -v docker >/dev/null 2>&1; then
         fi
         say "警告：显式允许退回 latest（构建不可复现）"
         CP_IMAGE="ghcr.io/vectorize-io/hindsight:latest"
-        docker pull -q "$CP_IMAGE" >/dev/null
+        docker pull -q --platform "$PLATFORM" "$CP_IMAGE" >/dev/null
     fi
-    CP_CID="$(docker create "$CP_IMAGE")"
+    CP_CID="$(docker create --platform "$PLATFORM" "$CP_IMAGE")"
     mkdir -p "$RUNTIME/control-plane"
     docker cp "$CP_CID:/app/control-plane/." "$RUNTIME/control-plane/"
     CP_DIGEST="$(docker inspect "$CP_IMAGE" --format '{{range .RepoDigests}}{{println .}}{{end}}' | head -1)"
@@ -157,8 +164,22 @@ find "$RUNTIME" -name "*.pyc" -delete 2>/dev/null || true
 say "包内体积："
 du -sh "$RUNTIME"/* | sed 's/^/    /'
 
+# ── 7.5 生成第三方许可清单（SBOM）────────────────────────────────────
+echo "[runtime] 生成 SBOM（Python + 控制台 npm 组件）"
+NODE_MODULES_ARGS=()
+[ -d "$RUNTIME/control-plane/node_modules" ] && NODE_MODULES_ARGS=(--node-modules "$RUNTIME/control-plane/node_modules")
+if python3 "$(dirname "$0")/gen_sbom.py" \
+        --python-venv "$RUNTIME/venv" \
+        ${NODE_MODULES_ARGS[@]+"${NODE_MODULES_ARGS[@]}"} \
+        --version "$VER" --arch "$ARCH" \
+        --out "$RUNTIME/THIRD-PARTY-NOTICES.generated.md"; then
+    echo "[runtime] SBOM: $(wc -l < "$RUNTIME/THIRD-PARTY-NOTICES.generated.md") 行"
+else
+    echo "[runtime] 警告：SBOM 生成失败（不阻断构建）" >&2
+fi
+
 # ── 8. 压缩 ─────────────────────────────────────────────────────────
-TARBALL="$OUT/hindsight-runtime-${VER}.tar.zst"
+TARBALL="$OUT/hindsight-runtime-${VER}${ARCH_SUFFIX}.tar.zst"
 rm -f "$TARBALL"
 say "压缩（zstd -$ZSTD_LEVEL，约 10–20 分钟）"
 tar -C "$RUNTIME" -I "zstd -${ZSTD_LEVEL} -T0" -cf "$TARBALL" .
@@ -167,8 +188,9 @@ SHA=$(sha256sum "$TARBALL" | awk '{print $1}')
 SIZE=$(stat -c %s "$TARBALL")
 {
     echo "version=$VER"
+    echo "arch=$ARCH"
     echo "sha256=$SHA"
     echo "size=$SIZE"
-} > "$OUT/runtime-${VER}.meta"
+} > "$OUT/runtime-${VER}${ARCH_SUFFIX}.meta"
 say "完成：$TARBALL"
 say "  $(numfmt --to=iec "$SIZE")  sha256=$SHA"

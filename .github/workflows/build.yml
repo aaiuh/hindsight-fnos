@@ -82,14 +82,24 @@ jobs:
           echo "upstream=$UP" >> "$GITHUB_OUTPUT"
 
   build:
-    name: 构建并发布
+    name: 构建 ${{ matrix.arch }}
     needs: resolve
     if: needs.resolve.outputs.needed == 'true'
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            runner: ubuntu-22.04
+          # ARM 用 GitHub 原生 arm64 runner；在 x86 上交叉编译要跑 qemu，太慢
+          - arch: arm
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 240
     env:
       VER: ${{ needs.resolve.outputs.version }}
       UPSTREAM: ${{ needs.resolve.outputs.upstream }}
+      ARCH: ${{ matrix.arch }}
       ZSTD_LEVEL: "15"
       HF_HUB_DISABLE_TELEMETRY: "1"
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -104,8 +114,16 @@ jobs:
           curl -LsSf https://astral.sh/uv/install.sh | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: 组装运行时（自带 python + 模型 + 嵌入式 pg）
-        run: PIP_VER="$UPSTREAM" bash build/build_runtime.sh "$VER" dist
+      - name: 架构信息
+        run: |
+          echo "目标架构: $ARCH   runner: $(uname -m)"
+          case "$ARCH" in
+            x86) [ "$(uname -m)" = "x86_64" ] || { echo "::error::架构不匹配"; exit 1; } ;;
+            arm) [ "$(uname -m)" = "aarch64" ] || { echo "::error::架构不匹配"; exit 1; } ;;
+          esac
+
+      - name: 组装运行时（自带 python + 模型 + 嵌入式 pg + 许可清单）
+        run: PIP_VER="$UPSTREAM" ARCH="$ARCH" bash build/build_runtime.sh "$VER" dist
 
       - name: 语法与静态检查（Shell / Python）
         run: |
@@ -118,7 +136,7 @@ jobs:
             bash -n "$f" || { echo "语法错误: $f"; rc=1; }
           done
           echo "== python 语法检查（compile，不落盘字节码）=="
-          for f in pkg/ui/serve.py build/publish.py; do
+          for f in pkg/ui/serve.py build/publish.py build/gen_sbom.py; do
             python3 -c "import sys; compile(open(sys.argv[1]).read(), sys.argv[1], 'exec')" "$f" \
               || { echo "语法错误: $f"; rc=1; }
           done
@@ -131,7 +149,10 @@ jobs:
           exit $rc
 
       - name: 打 fpk
-        run: bash build/build_fpk.sh "$VER" "dist/hindsight-runtime-${VER}.tar.zst" dist
+        run: |
+          set -euo pipefail
+          case "$ARCH" in arm) SUF="-arm" ;; *) SUF="" ;; esac
+          bash build/build_fpk.sh "$VER" "dist/hindsight-runtime-${VER}${SUF}.tar.zst" dist "$ARCH"
 
       - name: 自检：包内不得含字节码缓存
         run: |
@@ -157,15 +178,28 @@ jobs:
           [ "$fail" -eq 0 ] && echo "包内无字节码缓存 ✅"
           exit "$fail"
 
+      - name: 自检：manifest 架构 + SBOM 完整性
+        run: |
+          set -euo pipefail
+          FPK=$(ls dist/*.fpk | head -1)
+          tmp=$(mktemp -d); tar xzf "$FPK" -C "$tmp"
+          grep -q "^platform=\"$ARCH\"" "$tmp/manifest" || { echo "::error::manifest platform 不是 $ARCH"; grep '^platform' "$tmp/manifest"; exit 1; }
+          echo "  manifest platform=$ARCH ✅"
+          rm -rf "$tmp"
+          SBOM="dist/runtime/THIRD-PARTY-NOTICES.generated.md"
+          [ -f "$SBOM" ] || { echo "::error::没生成 SBOM"; exit 1; }
+          LINES=$(wc -l < "$SBOM")
+          echo "  SBOM: $LINES 行"
+          [ "$LINES" -gt 50 ] || { echo "::error::SBOM 内容过少，可能生成失败"; exit 1; }
+          grep -q "目标架构：$ARCH" "$SBOM" || { echo "::error::SBOM 架构标注不对"; exit 1; }
+
       - name: 自检：分发地址只允许 GitHub
         run: |
           set -euo pipefail
-          # 白名单：GitHub 及其常用镜像 + 包源。多一个主机就失败。
           ALLOW='^(github\.com|gh-proxy\.com|ghfast\.top|raw\.githubusercontent\.com|cdn\.jsdelivr\.net|pypi\.org|files\.pythonhosted\.org|huggingface\.co|hf-mirror\.com|127\.0\.0\.1|localhost)$'
           HOSTS=$(grep -rhoE 'https?://[A-Za-z0-9._-]+' pkg build 2>/dev/null \
                   | sed -E 's|https?://||' | sort -u)
           BAD=$(printf '%s\n' "$HOSTS" | grep -vE "$ALLOW" | grep -v '^$' || true)
-          # 私网地址字面量（写成字符类，避免本文件自己命中）
           PRIV=$(grep -rhoE '(^|[^0-9])(10[.][0-9]{1,3}[.]|192[.]168[.]|172[.](1[6-9]|2[0-9]|3[01])[.])[0-9]{1,3}' pkg build 2>/dev/null | sort -u || true)
           if [ -n "$BAD" ] || [ -n "$PRIV" ]; then
             echo "::error::发现非 GitHub 分发地址或私网地址"
@@ -179,7 +213,7 @@ jobs:
           set -euo pipefail
           FAKE="$PWD/fake"
           mkdir -p "$FAKE/appdest" "$FAKE/pkgvar"
-          tar -xf "dist/Hindsight-${VER}-x86.fpk" -C "$FAKE/appdest"
+          tar -xf "dist/Hindsight-${VER}-${ARCH}.fpk" -C "$FAKE/appdest"
           mv dist/runtime "$FAKE/appdest/runtime"
 
           # CI 里没有真实模型服务，用 mock provider 只验服务与数据库能起来
@@ -202,47 +236,74 @@ jobs:
           TRIM_APPDEST="$FAKE/appdest" TRIM_PKGVAR="$FAKE/pkgvar" \
             bash "$FAKE/appdest/cmd/main" stop || true
 
-          echo "── 数据目录 ──"
-          find "$FAKE/pkgvar" -maxdepth 3 -type d | head -20
-
-      - name: 创建 Release 并上传
+      - name: 上传资产到 Release
         if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
           TAG="v${VER}"
-          RT_SIZE=$(du -h "dist/hindsight-runtime-${VER}.tar.zst" | cut -f1)
-          {
-            echo "跟随上游 hindsight-api ${VER} 的原生封装。"
-            echo
-            echo "- 自带 Python 3.12 与全部依赖，安装即用，不需要 Docker"
-            echo "- 内置 PostgreSQL 18 + pgvector，onnx 语义嵌入（multilingual-e5-small）+ flashrank 重排"
-            echo "- 支持飞牛「应用备份 / 恢复」，备份前自动停服务保证数据一致"
-            echo
-            echo "安装包 Hindsight-${VER}-x86.fpk 很小，运行时约 ${RT_SIZE} 在安装时自动下载。"
-          } > "$RUNNER_TEMP/notes.md"
+          case "$ARCH" in arm) SUF="-arm" ;; *) SUF="" ;; esac
+          RT="dist/hindsight-runtime-${VER}${SUF}.tar.zst"
+          RT_SIZE=$(du -h "$RT" | cut -f1)
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release 已存在，仅补传产物"
-          else
-            gh release create "$TAG" \
-              --title "Hindsight ${VER} 飞牛原生版" \
-              --notes-file "$RUNNER_TEMP/notes.md"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            {
+              echo "跟随上游 hindsight-api ${VER} 的原生封装。"
+              echo
+              echo "- 自带 Python 3.12 与全部依赖，安装即用，不需要 Docker"
+              echo "- 内置 PostgreSQL 18 + pgvector，onnx 语义嵌入（multilingual-e5-small）+ flashrank 重排"
+              echo "- 支持飞牛「应用备份 / 恢复」，备份前自动停服务保证数据一致"
+              echo "- 架构：x86（Intel/AMD）与 arm（ARM64）；**ARM 包尚未在真机验证**"
+              echo
+              echo "安装包很小，运行时约 ${RT_SIZE} 在安装时自动下载。"
+            } > "$RUNNER_TEMP/notes.md"
+            # 两个架构并行，谁都可能先建：已存在就跳过
+            gh release create "$TAG" --title "Hindsight ${VER} 飞牛原生版" \
+              --notes-file "$RUNNER_TEMP/notes.md" 2>/dev/null || true
           fi
 
-          gh release upload "$TAG" \
-            "dist/Hindsight-${VER}-x86.fpk" \
-            "dist/hindsight-runtime-${VER}.tar.zst" \
-            --clobber
+          gh release upload "$TAG" "dist/Hindsight-${VER}-${ARCH}.fpk" "$RT" --clobber
 
-      - name: 登记到 fnpack.json
-        if: github.event_name != 'pull_request'
+      - name: 保留构建产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hindsight-${{ needs.resolve.outputs.version }}-${{ matrix.arch }}
+          path: |
+            dist/Hindsight-*.fpk
+            dist/runtime-*.meta
+          retention-days: 14
+
+  index:
+    name: 登记索引
+    needs: [resolve, build]
+    if: needs.resolve.outputs.needed == 'true' && github.event_name != 'pull_request'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: 取回两个架构的 fpk
+        uses: actions/download-artifact@v4
+        with:
+          pattern: hindsight-*
+          path: dist
+          merge-multiple: true
+
+      - name: 登记到 fnpack.json（逐架构合并）
         run: |
           set -euo pipefail
-          python3 build/publish.py "$VER" "dist/Hindsight-${VER}-x86.fpk"
+          ls -l dist/*.fpk
+          for f in dist/*.fpk; do
+            case "$f" in
+              *-arm.fpk) A=arm ;;
+              *)         A=x86 ;;
+            esac
+            python3 build/publish.py "${{ needs.resolve.outputs.version }}" "$f" --arch "$A"
+          done
           head -40 fnpack.json
 
       - name: 提交索引
-        if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
           git config user.name  "github-actions[bot]"
@@ -251,20 +312,8 @@ jobs:
           if git diff --cached --quiet; then
             echo "fnpack.json 无变化"
           else
-            git commit -m "chore: 发布 Hindsight ${VER}"
-            # 构建期间 main 可能被其他提交推进（文档/CI 修复），此时直接推会被拒（fetch first）。
-            # 先把索引提交挪到远端 main 之上再推；若 main 也改了 fnpack.json 则报错不硬推。
+            git commit -m "chore: 发布 Hindsight ${{ needs.resolve.outputs.version }}"
             git fetch origin main
-            git rebase origin/main || { git rebase --abort; echo "::error::索引提交无法 rebase 到 main，请手工处理"; exit 1; }
+            git rebase origin/main || { git rebase --abort; echo "::error::索引提交无法 rebase 到 main"; exit 1; }
             git push origin HEAD:refs/heads/main
           fi
-
-      - name: 保留构建产物
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: hindsight-${{ needs.resolve.outputs.version }}
-          path: |
-            dist/Hindsight-*.fpk
-            dist/runtime-*.meta
-          retention-days: 14

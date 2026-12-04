@@ -1,8 +1,19 @@
 # 第三方组件声明（THIRD-PARTY NOTICES）
 
 本仓库的安装包（`Hindsight-*.fpk`）本身只有脚本与元数据，**不含**第三方二进制。
+
+> **完整清单在运行时可查**：构建时自动扫描运行时内全部 Python 组件与控制台 npm 组件，
+> 生成 `THIRD-PARTY-NOTICES.generated.md`（组件 / 版本 / 许可 / 上游地址），
+> 位置：`$TRIM_APPDEST/runtime/THIRD-PARTY-NOTICES.generated.md`。生成脚本 `build/gen_sbom.py`。
+> 以下只列**主要组件**。
 安装时下载的运行时包（`hindsight-runtime-*.tar.zst`，约 620 MB）内含下列组件，
 它们各自遵循原许可证，本仓库不对其做任何再许可。
+
+## 架构
+
+运行时按架构分别构建：`x86`（linux/amd64）与 `arm`（linux/arm64）。
+组件构成相同，差异在预编译二进制（Python 解释器、onnxruntime、嵌入式 PostgreSQL、control-plane）。
+每个架构的完整清单以对应运行时包内的 `THIRD-PARTY-NOTICES.generated.md` 为准。
 
 ## 主要组件
 
