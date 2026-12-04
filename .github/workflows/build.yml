@@ -252,7 +252,10 @@ jobs:
             echo "fnpack.json 无变化"
           else
             git commit -m "chore: 发布 Hindsight ${VER}"
-            # 打标签触发时是游离 HEAD，显式推到 main
+            # 构建期间 main 可能被其他提交推进（文档/CI 修复），此时直接推会被拒（fetch first）。
+            # 先把索引提交挪到远端 main 之上再推；若 main 也改了 fnpack.json 则报错不硬推。
+            git fetch origin main
+            git rebase origin/main || { git rebase --abort; echo "::error::索引提交无法 rebase 到 main，请手工处理"; exit 1; }
             git push origin HEAD:refs/heads/main
           fi
 
