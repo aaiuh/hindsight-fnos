@@ -16,6 +16,8 @@ on:
   push:
     tags:
       - "v*"
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: write
@@ -177,6 +179,7 @@ jobs:
           find "$FAKE/pkgvar" -maxdepth 3 -type d | head -20
 
       - name: 创建 Release 并上传
+        if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
           TAG="v${VER}"
@@ -205,12 +208,14 @@ jobs:
             --clobber
 
       - name: 登记到 fnpack.json
+        if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
           python3 build/publish.py "$VER" "dist/Hindsight-${VER}-x86.fpk"
           head -40 fnpack.json
 
       - name: 提交索引
+        if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
           git config user.name  "github-actions[bot]"
