@@ -107,12 +107,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: 装依赖
+      - name: 装依赖（含 fnpack）
         run: |
+          set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq zstd unzip curl
           curl -LsSf https://astral.sh/uv/install.sh | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          # fnpack 负责打 app.tgz、写 checksum、签名；按 runner 架构取对应二进制
+          case "$ARCH" in
+            x86) FN_URL="https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64" ;;
+            arm) FN_URL="https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-arm" ;;
+          esac
+          curl -sSL -o "$RUNNER_TEMP/fnpack" "$FN_URL"
+          chmod +x "$RUNNER_TEMP/fnpack"
+          echo "FNPACK=$RUNNER_TEMP/fnpack" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/fnpack" 2>&1 | grep -i version || true
 
       - name: 架构信息
         run: |
@@ -130,7 +140,7 @@ jobs:
           set -e
           echo "== bash -n =="
           rc=0
-          for f in pkg/cmd/* pkg/wizard/*; do
+          for f in pkg/cmd/* pkg/wizard/* scripts/*; do
             [ -f "$f" ] || continue
             head -1 "$f" | grep -q '^#!' || continue
             bash -n "$f" || { echo "语法错误: $f"; rc=1; }
@@ -214,6 +224,9 @@ jobs:
           FAKE="$PWD/fake"
           mkdir -p "$FAKE/appdest" "$FAKE/pkgvar"
           tar -xf "dist/Hindsight-${VER}-${ARCH}.fpk" -C "$FAKE/appdest"
+          # fnOS 安装时会把 app.tgz 展开到应用目录；这里照做，才能测到 ui/ 与 defaults/
+          tar xzf "$FAKE/appdest/app.tgz" -C "$FAKE/appdest"
+          rm -f "$FAKE/appdest/app.tgz"
           mv dist/runtime "$FAKE/appdest/runtime"
 
           # CI 里没有真实模型服务，用 mock provider 只验服务与数据库能起来
@@ -290,7 +303,8 @@ jobs:
               --notes-file "$RUNNER_TEMP/notes.md" 2>/dev/null || true
           fi
 
-          gh release upload "$TAG" "dist/Hindsight-${VER}-${ARCH}.fpk" "$RT" --clobber
+          META="dist/runtime-${VER}${SUF}.meta"
+          gh release upload "$TAG" "dist/Hindsight-${VER}-${ARCH}.fpk" "$RT" "$META" --clobber
 
       - name: 保留构建产物
         if: always()

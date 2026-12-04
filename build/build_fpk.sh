@@ -1,12 +1,19 @@
 #!/bin/bash
 ### 打 fpk（轻量包：只有脚本与元数据，运行时由 install_callback 下载）
-### 用法：build_fpk.sh <version> <运行时 tar.zst> <输出目录>
+###
+### 用法：build_fpk.sh <version> <运行时 tar.zst 或 .meta> <输出目录> [arch]
+###
+### 环境变量：
+###   ARCH=x86|arm        目标架构（默认 x86）
+###   FNPACK=<路径>       fnpack 可执行文件（默认从 PATH 找）
+###   SIGN_KEY=<私钥路径> 提供时打签名包（商店提交用）
+###   SIGN_CERT=<证书路径> 与 SIGN_KEY 配套
+###   不给 SIGN_KEY → fnpack --nosign（自建源分发用，商店不接受）
 set -euo pipefail
 
-VER="${1:?用法: build_fpk.sh <version> <runtime.tar.zst> <outdir> [arch]}"
-RUNTIME_TAR="${2:?缺少运行时包}"
+VER="${1:?用法: build_fpk.sh <version> <runtime.tar.zst|runtime.meta> <outdir> [arch]}"
+RUNTIME_ARG="${2:?缺少运行时包或其 meta}"
 OUT="${3:?缺少输出目录}"
-# ARCH: x86 | arm，必须与运行时包架构一致
 ARCH="${4:-${ARCH:-x86}}"
 case "$ARCH" in
     x86|arm) ;;
@@ -18,51 +25,52 @@ PKG="$ROOT/pkg"
 OUT="$(cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")"
 mkdir -p "$OUT"
 
-[ -f "$RUNTIME_TAR" ] || { echo "运行时包不存在: $RUNTIME_TAR" >&2; exit 1; }
-# runtime 有三个概念必须分开，否则用户每次升级都要重下 630 MB：
-#   RUNTIME_FILE 真实资产名（hindsight-runtime-1.0.0-18.tar.zst），只用于拼下载地址；
-#   RUNTIME_VER  归一化到上游版本（1.0.0），install_callback 用它判断本地运行时能否复用；
-#   RUNTIME_TAG  资产所在 Release（v1.0.0-18 = 本次包版本）。
-RUNTIME_FILE="$(basename "$RUNTIME_TAR")"
-RUNTIME_RAW="${RUNTIME_FILE#hindsight-runtime-}"; RUNTIME_RAW="${RUNTIME_RAW%.tar.zst}"
-META="$(dirname "$RUNTIME_TAR")/runtime-${RUNTIME_RAW}.meta"
+# ── 运行时信息：可给 tar，也可只给 .meta（本地重打签名包不必带 700MB）──
+if [ "${RUNTIME_ARG##*.}" = "meta" ] && [ -f "$RUNTIME_ARG" ]; then
+    META="$RUNTIME_ARG"
+    # runtime-1.3.1-5.meta → hindsight-runtime-1.3.1-5.tar.zst
+    RUNTIME_FILE="hindsight-runtime-$(basename "$META" .meta | sed 's/^runtime-//').tar.zst"
+elif [ -f "$RUNTIME_ARG" ]; then
+    RUNTIME_FILE="$(basename "$RUNTIME_ARG")"
+    RUNTIME_RAW="${RUNTIME_FILE#hindsight-runtime-}"; RUNTIME_RAW="${RUNTIME_RAW%.tar.zst}"
+    META="$(dirname "$RUNTIME_ARG")/runtime-${RUNTIME_RAW}.meta"
+else
+    echo "运行时包或 meta 不存在: $RUNTIME_ARG" >&2; exit 1
+fi
+[ -f "$META" ] || { echo "缺少运行时 meta: $META" >&2; exit 1; }
+
 SHA=$(grep '^sha256=' "$META" | cut -d= -f2)
 SIZE=$(grep '^size=' "$META" | cut -d= -f2)
-RUNTIME_VER="${RUNTIME_RAW%%-*}"
+RUNTIME_VER="$(basename "$META" .meta)"; RUNTIME_VER="${RUNTIME_VER#runtime-}"; RUNTIME_VER="${RUNTIME_VER%%-*}"
 RUNTIME_TAG="$VER"
-echo "[fpk] 运行时 $(numfmt --to=iec "$SIZE") sha256=$SHA"
-echo "[fpk]       文件 $RUNTIME_FILE  复用标记 $RUNTIME_VER  下载 tag v$RUNTIME_TAG"
+echo "[fpk] 运行时 $(numfmt --to=iec "$SIZE")  sha256=${SHA:0:16}…"
+echo "[fpk]       文件 $RUNTIME_FILE  复用标记 $RUNTIME_VER  下载 tag v$RUNTIME_TAG  架构 $ARCH"
 
-# 用临时副本打，避免把替换过的占位符留在仓库里
-STAGE="$OUT/.stage-$$"
-rm -rf "$STAGE"
-cp -a "$PKG" "$STAGE"
-trap 'rm -rf "$STAGE"' EXIT
-
-sed -i "s|__VERSION__|$VER|g"        "$STAGE/manifest"
-sed -i "s|^platform=.*|platform=\"$ARCH\"|" "$STAGE/manifest"
-sed -i "s|__VERSION__|$VER|g"        "$STAGE/cmd/install_callback"
-sed -i "s|__RUNTIME_FILE__|$RUNTIME_FILE|g" "$STAGE/cmd/install_callback"
-sed -i "s|__RUNTIME_VER__|$RUNTIME_VER|g" "$STAGE/cmd/install_callback"
-sed -i "s|__RUNTIME_TAG__|$RUNTIME_TAG|g" "$STAGE/cmd/install_callback"
-sed -i "s|__SHA256__|$SHA|g"         "$STAGE/cmd/install_callback"
-sed -i "s|__SIZE__|$SIZE|g"          "$STAGE/cmd/install_callback"
-chmod +x "$STAGE/cmd/"*
-
-grep -q "__SHA256__" "$STAGE/cmd/install_callback" && { echo "占位符未替换" >&2; exit 1; }
-
-# app.tgz：安装说明 + 默认参数 + 许可证与声明 + 桌面入口 ui/
-APP="$OUT/.app-$$"
-rm -rf "$APP"; mkdir -p "$APP/defaults"
-cp "$PKG/defaults/hindsight.env" "$APP/defaults/" 2>/dev/null || true
-for f in LICENSE NOTICE.md THIRD-PARTY-NOTICES.md; do
-    [ -f "$ROOT/$f" ] && cp "$ROOT/$f" "$APP/"
-done
-# 桌面入口：manifest 里的 desktop_uidir 指向这里，缺了会被判「安装包异常」
-if [ -d "$PKG/ui" ]; then
-    cp -a "$PKG/ui" "$APP/ui"
+# ── fnpack ──────────────────────────────────────────────────────────
+FNPACK="${FNPACK:-$(command -v fnpack || true)}"
+if [ -z "$FNPACK" ] || [ ! -x "$FNPACK" ]; then
+    echo "找不到 fnpack。下载对应平台版本：https://developer.fnnas.com/docs/cli/fnpack" >&2
+    echo "例如：curl -sSL -o fnpack https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64 && chmod +x fnpack" >&2
+    exit 1
 fi
-cat > "$APP/INSTALL-NOTES.txt" <<'EOS'
+
+# ── 组装 fnpack 项目（app/ 打成 app.tgz，安装后展开到 TRIM_APPDEST）──
+STAGE="$OUT/.stage-$$"
+trap 'rm -rf "$STAGE"' EXIT
+rm -rf "$STAGE"; mkdir -p "$STAGE/app"
+
+cp -a "$PKG/cmd" "$PKG/config" "$PKG/wizard" "$STAGE/"
+chmod +x "$STAGE/cmd/"*
+cp "$PKG/manifest" "$STAGE/manifest"
+cp "$PKG/ICON.PNG" "$PKG/ICON_256.PNG" "$STAGE/"
+
+cp -a "$PKG/ui" "$STAGE/app/ui"
+cp -a "$PKG/defaults" "$STAGE/app/defaults"
+for f in LICENSE NOTICE.md THIRD-PARTY-NOTICES.md; do
+    [ -f "$ROOT/$f" ] && cp "$ROOT/$f" "$STAGE/app/"
+done
+
+cat > "$STAGE/app/INSTALL-NOTES.txt" <<'EOS'
 Hindsight 飞牛原生版
 ====================
 
@@ -94,27 +102,59 @@ Hindsight 飞牛原生版
 备份：「应用中心 → 创建备份」勾选本应用。
 备份前会自动停服务，保证 PostgreSQL 数据一致。
 EOS
-sed -i "s|ARCHPLACEHOLDER|$ARCH|g" "$APP/INSTALL-NOTES.txt"
-( cd "$APP" && tar -czf "$STAGE/app.tgz" * )
-rm -rf "$APP"
+sed -i "s|ARCHPLACEHOLDER|$ARCH|g" "$STAGE/app/INSTALL-NOTES.txt"
 
-# fnOS 校验：manifest 的 checksum 必须是 app.tgz 的 md5，否则安装报 10111
-TGZ_MD5=$(md5sum "$STAGE/app.tgz" | awk '{print $1}')
-if grep -q '^checksum' "$STAGE/manifest"; then
-    sed -i "s|^checksum=.*|checksum=\"${TGZ_MD5}\"|" "$STAGE/manifest"
+# ── 占位符替换 ──────────────────────────────────────────────────────
+sed -i "s|__VERSION__|$VER|g"               "$STAGE/manifest"
+sed -i "s|^platform=.*|platform=\"$ARCH\"|" "$STAGE/manifest"
+sed -i "s|__VERSION__|$VER|g"               "$STAGE/cmd/install_callback"
+sed -i "s|__RUNTIME_FILE__|$RUNTIME_FILE|g" "$STAGE/cmd/install_callback"
+sed -i "s|__RUNTIME_VER__|$RUNTIME_VER|g"   "$STAGE/cmd/install_callback"
+sed -i "s|__RUNTIME_TAG__|$RUNTIME_TAG|g"   "$STAGE/cmd/install_callback"
+sed -i "s|__SHA256__|$SHA|g"                "$STAGE/cmd/install_callback"
+sed -i "s|__SIZE__|$SIZE|g"                 "$STAGE/cmd/install_callback"
+
+grep -q "__SHA256__" "$STAGE/cmd/install_callback" && { echo "占位符未替换" >&2; exit 1; }
+grep -q "__VERSION__" "$STAGE/manifest" && { echo "manifest 版本占位未替换" >&2; exit 1; }
+
+# ── 打包（fnpack 负责 app.tgz、checksum、签名）────────────────────
+cd "$STAGE"
+if [ -n "${SIGN_KEY:-}" ] && [ -n "${SIGN_CERT:-}" ]; then
+    echo "[fpk] 签名打包（证书 $(basename "$SIGN_CERT")）"
+    "$FNPACK" build --key "$SIGN_KEY" --cert "$SIGN_CERT" >/dev/null 2>&1 || {
+        echo "[fpk] 签名失败，原始输出：" >&2
+        "$FNPACK" build --key "$SIGN_KEY" --cert "$SIGN_CERT" >&2 || true
+        exit 1
+    }
+    SIGNED=1
 else
-    printf 'checksum="%s"\n' "$TGZ_MD5" >> "$STAGE/manifest"
+    echo "[fpk] 无签名打包（--nosign）：自建源可用；商店提交必须签名"
+    "$FNPACK" build --nosign >/dev/null 2>&1 || {
+        echo "[fpk] 打包失败，原始输出：" >&2
+        "$FNPACK" build --nosign >&2 || true
+        exit 1
+    }
+    SIGNED=0
 fi
-echo "[fpk] app.tgz md5=$TGZ_MD5"
+
+BUILT="$(ls -1t ./*.fpk 2>/dev/null | head -1)"
+[ -n "$BUILT" ] || { echo "fnpack 没有产出 fpk" >&2; exit 1; }
 
 FPK="$OUT/Hindsight-${VER}-${ARCH}.fpk"
-rm -f "$FPK"
-# 必须是 gzip 压缩的 tar：所有能装成功的 fpk 开头都是 1f 8b。
-# 未压缩的纯 tar 会被应用中心判成 10111（ErrCodePackageException）。
-( cd "$STAGE" && tar --owner=0 --group=0 -czf "$FPK" \
-    manifest ICON.PNG ICON_256.PNG app.tgz cmd config defaults wizard )
+cp -f "$STAGE/$BUILT" "$FPK"
+cd "$ROOT"
 
-FPK_SHA=$(sha256sum "$FPK" | awk '{print $1}')
-echo "[fpk] 产物 $FPK"
-echo "[fpk]   $(numfmt --to=iec "$(stat -c %s "$FPK")")  sha256=$FPK_SHA"
-tar -tf "$FPK" | sed 's/^/    /'
+if [ "$SIGNED" = "1" ]; then
+    tar tzf "$FPK" | grep -q "^META-INF/" && echo "[fpk] 包内已含 META-INF 签名" \
+        || { echo "[fpk] 警告：标称已签名但包内没有 META-INF" >&2; }
+fi
+
+echo "[fpk] 产物 $FPK  （$( [ "$SIGNED" = 1 ] && echo 已签名 || echo 未签名 )）"
+echo "[fpk]   $(numfmt --to=iec "$(stat -c %s "$FPK")")  sha256=$(sha256sum "$FPK" | cut -d' ' -f1)"
+echo "[fpk] 顶层内容："
+# 注意：set -o pipefail 下 `tar | head` 会因 SIGPIPE 让整个脚本以 141 退出（看似失败）。
+FPK_LIST="$(tar tzf "$FPK" 2>/dev/null || true)"
+printf '%s\n' "$FPK_LIST" | sed -n '1,8p' | sed 's/^/    /'
+if printf '%s\n' "$FPK_LIST" | grep -q "^META-INF/"; then
+    echo "    （含 META-INF 签名文件）"
+fi
