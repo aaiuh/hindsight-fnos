@@ -73,8 +73,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def main() -> int:
-    httpd = http.server.ThreadingHTTPServer(("0.0.0.0", UI_PORT), Handler)
-    sys.stderr.write("notice: 依赖提示页监听 0.0.0.0:%d\n" % UI_PORT)
+    bind = os.environ.get("HINDSIGHT_UI_BIND", "127.0.0.1")
+    httpd = http.server.ThreadingHTTPServer((bind, UI_PORT), Handler)
+    sys.stderr.write("notice: 依赖提示页监听 %s:%d\n" % (bind, UI_PORT))
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

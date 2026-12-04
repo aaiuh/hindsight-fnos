@@ -23,3 +23,10 @@ fi
 "$CMD_DIR/install_callback" || exit 1
 echo "Hindsight 升级完成"
 exit 0
+
+# ── 安全提示：旧安装可能仍监听 0.0.0.0（本服务无内置鉴权）──
+_ENVF="${TRIM_PKGVAR}/hindsight.env"
+if [ -f "$_ENVF" ] && grep -q '^HINDSIGHT_API_HOST=0\.0\.0\.0' "$_ENVF" 2>/dev/null; then
+    echo "[upgrade] 安全提示：hindsight.env 仍为 HINDSIGHT_API_HOST=0.0.0.0，" \
+         "同内网任何人可读写记忆库。建议改为 127.0.0.1 并重启应用。" >&2
+fi
