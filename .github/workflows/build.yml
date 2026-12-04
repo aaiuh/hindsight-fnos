@@ -193,7 +193,10 @@ jobs:
           set -euo pipefail
           FPK=$(ls dist/*.fpk | head -1)
           tmp=$(mktemp -d); tar xzf "$FPK" -C "$tmp"
-          grep -q "^platform=\"$ARCH\"" "$tmp/manifest" || { echo "::error::manifest platform 不是 $ARCH"; grep '^platform' "$tmp/manifest"; exit 1; }
+          # fnpack 会把 manifest 重排成 `platform    = x86`（无引号、带对齐空格），
+          # 所以这里必须用宽松正则，不能写死 ^platform="x86"
+          grep -Eq "^platform *= *\"?${ARCH}\"? *$" "$tmp/manifest" \
+            || { echo "::error::manifest platform 不是 $ARCH"; grep '^platform' "$tmp/manifest"; exit 1; }
           echo "  manifest platform=$ARCH ✅"
           rm -rf "$tmp"
           SBOM="dist/runtime/THIRD-PARTY-NOTICES.generated.md"
