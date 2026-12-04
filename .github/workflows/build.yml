@@ -136,14 +136,26 @@ jobs:
       - name: 自检：包内不得含字节码缓存
         run: |
           set -euo pipefail
+          # fpk 是套娃结构：外层 tar.gz 里装着 app.tgz，字节码在内层，必须两层都查。
+          fail=0
           for f in dist/*.fpk; do
             [ -f "$f" ] || continue
             if tar tzf "$f" | grep -qE "__pycache__|\.pyc$"; then
-              echo "::error::${f} 内含 __pycache__/.pyc，检查构建步骤是否落了字节码"
-              exit 1
+              echo "::error::${f} 外层含 __pycache__/.pyc"
+              fail=1
             fi
+            tmp=$(mktemp -d)
+            if tar xzf "$f" -C "$tmp" app.tgz 2>/dev/null; then
+              if tar tzf "$tmp/app.tgz" | grep -qE "__pycache__|\.pyc$"; then
+                echo "::error::${f} 的 app.tgz 内含 __pycache__/.pyc"
+                tar tzf "$tmp/app.tgz" | grep -E "__pycache__|\.pyc$" | head -3
+                fail=1
+              fi
+            fi
+            rm -rf "$tmp"
           done
-          echo "包内无字节码缓存 ✅"
+          [ "$fail" -eq 0 ] && echo "包内无字节码缓存 ✅"
+          exit "$fail"
 
       - name: 自检：分发地址只允许 GitHub
         run: |
