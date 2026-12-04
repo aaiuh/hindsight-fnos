@@ -117,8 +117,11 @@ jobs:
             head -1 "$f" | grep -q '^#!' || continue
             bash -n "$f" || { echo "语法错误: $f"; rc=1; }
           done
-          echo "== python 编译 =="
-          python3 -m py_compile pkg/ui/serve.py build/publish.py || rc=1
+          echo "== python 语法检查（compile，不落盘字节码）=="
+          for f in pkg/ui/serve.py build/publish.py; do
+            python3 -c "import sys; compile(open(sys.argv[1]).read(), sys.argv[1], 'exec')" "$f" \
+              || { echo "语法错误: $f"; rc=1; }
+          done
           if command -v shellcheck >/dev/null 2>&1; then
             echo "== shellcheck =="
             shellcheck -S warning pkg/cmd/* pkg/wizard/* || true
@@ -129,6 +132,18 @@ jobs:
 
       - name: 打 fpk
         run: bash build/build_fpk.sh "$VER" "dist/hindsight-runtime-${VER}.tar.zst" dist
+
+      - name: 自检：包内不得含字节码缓存
+        run: |
+          set -euo pipefail
+          for f in dist/*.fpk; do
+            [ -f "$f" ] || continue
+            if tar tzf "$f" | grep -qE "__pycache__|\.pyc$"; then
+              echo "::error::${f} 内含 __pycache__/.pyc，检查构建步骤是否落了字节码"
+              exit 1
+            fi
+          done
+          echo "包内无字节码缓存 ✅"
 
       - name: 自检：分发地址只允许 GitHub
         run: |
