@@ -87,9 +87,17 @@ start_cp() {
     fi
     stop_cp
     stop_ui
+    # Next.js standalone 把 HOSTNAME 同时当绑定地址和 next-intl 重写的源站比对：
+    # 写 127.0.0.1 时一侧规范化成 localhost、另一侧保留字面量，重写被判成跨域，
+    # 每个页面 307 跳自己（上游 issue #4379）。改按 localhost 绑定，再用
+    # --dns-result-order=ipv4first 把实际监听钉回 IPv4，效果等价而比对通过。
+    UI_BIND="${HINDSIGHT_UI_HOST:-127.0.0.1}"
+    case "$UI_BIND" in
+        127.0.0.1|::1|localhost) UI_BIND="localhost" ;;
+    esac
     (
         cd "$CP_DIR" || exit 1
-        HOSTNAME="${HINDSIGHT_UI_HOST:-127.0.0.1}" \
+        HOSTNAME="$UI_BIND" \
         PORT="$UI_PORT" \
         NODE_OPTIONS="--dns-result-order=ipv4first" \
         NODE_ENV=production \
