@@ -16,6 +16,8 @@ on:
   push:
     tags:
       - "v*"
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: write
@@ -105,6 +107,26 @@ jobs:
       - name: 组装运行时（自带 python + 模型 + 嵌入式 pg）
         run: PIP_VER="$UPSTREAM" bash build/build_runtime.sh "$VER" dist
 
+      - name: 语法与静态检查（Shell / Python）
+        run: |
+          set -e
+          echo "== bash -n =="
+          rc=0
+          for f in pkg/cmd/* pkg/wizard/*; do
+            [ -f "$f" ] || continue
+            head -1 "$f" | grep -q '^#!' || continue
+            bash -n "$f" || { echo "语法错误: $f"; rc=1; }
+          done
+          echo "== python 编译 =="
+          python3 -m py_compile pkg/ui/serve.py build/publish.py || rc=1
+          if command -v shellcheck >/dev/null 2>&1; then
+            echo "== shellcheck =="
+            shellcheck -S warning pkg/cmd/* pkg/wizard/* || true
+          else
+            echo "（未安装 shellcheck，跳过）"
+          fi
+          exit $rc
+
       - name: 打 fpk
         run: bash build/build_fpk.sh "$VER" "dist/hindsight-runtime-${VER}.tar.zst" dist
 
@@ -157,6 +179,7 @@ jobs:
           find "$FAKE/pkgvar" -maxdepth 3 -type d | head -20
 
       - name: 创建 Release 并上传
+        if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
           TAG="v${VER}"
@@ -185,12 +208,14 @@ jobs:
             --clobber
 
       - name: 登记到 fnpack.json
+        if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
           python3 build/publish.py "$VER" "dist/Hindsight-${VER}-x86.fpk"
           head -40 fnpack.json
 
       - name: 提交索引
+        if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
           git config user.name  "github-actions[bot]"

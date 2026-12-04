@@ -68,7 +68,14 @@ say "取官方管理控制台（upstream 镜像内的 control-plane，原样复�
 CP_IMAGE="${CP_IMAGE:-ghcr.io/vectorize-io/hindsight:${PIP_VER}}"
 if command -v docker >/dev/null 2>&1; then
     if ! docker pull -q "$CP_IMAGE" >/dev/null 2>&1; then
-        say "镜像标签 ${PIP_VER} 不可用，退回 latest"
+        # 退回 latest 会让"同一个版本号"的产物随上游漂移，破坏可复现性。
+        # 构建需要可复现：没有对应标签就失败，除非显式允许。
+        if [ "${HINDSIGHT_ALLOW_LATEST:-0}" != "1" ]; then
+            say "错误：镜像 ghcr.io/vectorize-io/hindsight:${PIP_VER} 不存在。"
+            say "可复现构建要求同标签镜像；确需退回 latest 请显式设置 HINDSIGHT_ALLOW_LATEST=1"
+            exit 1
+        fi
+        say "警告：显式允许退回 latest（构建不可复现）"
         CP_IMAGE="ghcr.io/vectorize-io/hindsight:latest"
         docker pull -q "$CP_IMAGE" >/dev/null
     fi

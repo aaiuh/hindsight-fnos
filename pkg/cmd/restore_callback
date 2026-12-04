@@ -34,7 +34,10 @@ fi
 # 本应用以应用账号跑生命周期脚本（privilege: run-as=package）；从旧版本恢复时属主可能是 root，
 # 上面 rm/mkdir/cp 出来的东西可能归 root，必须交还给包用户才能被服务进程写入。
 if id -u Hindsight >/dev/null 2>&1; then
-    chown -R Hindsight:Hindsight "${TRIM_PKGVAR}" 2>/dev/null || true
+    if ! chown -R Hindsight:Hindsight "${TRIM_PKGVAR}" 2>/dev/null; then
+        echo "[restore] 警告：数据目录属主修正失败，可能残留 root 属主，" \
+             "服务进程将无法写入。请手工执行：chown -R Hindsight:Hindsight ${TRIM_PKGVAR}" >&2
+    fi
     chmod -R go-rwx "${TRIM_PKGVAR}/.pg0/instances/hindsight/data" 2>/dev/null || true
 fi
 

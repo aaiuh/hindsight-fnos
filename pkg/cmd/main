@@ -89,7 +89,7 @@ start_cp() {
     stop_ui
     (
         cd "$CP_DIR" || exit 1
-        HOSTNAME=0.0.0.0 \
+        HOSTNAME="${HINDSIGHT_UI_HOST:-127.0.0.1}" \
         PORT="$UI_PORT" \
         NODE_OPTIONS="--dns-result-order=ipv4first" \
         NODE_ENV=production \
@@ -151,7 +151,8 @@ ensure_env_file() {
     [ -f "$ENV_FILE" ] && return 0
     cat > "$ENV_FILE" <<'ENVEOF'
 # Hindsight 运行参数（改完重启应用生效）
-HINDSIGHT_API_HOST=0.0.0.0
+# 默认仅监听本机；本服务无内置鉴权，改成 0.0.0.0 等于对全内网开放。
+HINDSIGHT_API_HOST=127.0.0.1
 HINDSIGHT_API_PORT=8888
 HINDSIGHT_API_LOG_LEVEL=info
 HINDSIGHT_API_EMBEDDINGS_PROVIDER=onnx
@@ -232,7 +233,9 @@ start_service() {
     export HF_HUB_OFFLINE=1
     export HF_HUB_DISABLE_XET=1
     export TRANSFORMERS_VERBOSITY=error
-    export HINDSIGHT_API_HOST="${HINDSIGHT_API_HOST:-0.0.0.0}"
+    # 默认只监听回环：本服务不自带请求鉴权，绑 0.0.0.0 等于把记忆库暴露给整个内网。
+    # 确需内网直连时，在 hindsight.env 里显式设置 HINDSIGHT_API_HOST=0.0.0.0。
+    export HINDSIGHT_API_HOST="${HINDSIGHT_API_HOST:-127.0.0.1}"
     export HINDSIGHT_API_PORT="${HINDSIGHT_API_PORT:-8888}"
     export HINDSIGHT_CP_DATAPLANE_API_URL="http://127.0.0.1:${HINDSIGHT_API_PORT}"
 
