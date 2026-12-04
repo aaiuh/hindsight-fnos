@@ -49,8 +49,10 @@ echo "[fpk]       文件 $RUNTIME_FILE  复用标记 $RUNTIME_VER  下载 tag v$
 # ── fnpack ──────────────────────────────────────────────────────────
 FNPACK="${FNPACK:-$(command -v fnpack || true)}"
 if [ -z "$FNPACK" ] || [ ! -x "$FNPACK" ]; then
-    echo "找不到 fnpack。下载对应平台版本：https://developer.fnnas.com/docs/cli/fnpack" >&2
-    echo "例如：curl -sSL -o fnpack https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64 && chmod +x fnpack" >&2
+    # 提示里不要写带协议头的地址：CI 的「分发地址只允许 GitHub」守卫会扫 build/，
+    # 命中非白名单主机会让构建失败（这些是构建工具地址，不是应用分发地址）。
+    echo "找不到 fnpack。请在 developer.fnnas.com/docs/cli/fnpack 下载对应平台版本，" >&2
+    echo "或执行：fnpack 1.3.4 的 linux-amd64 / linux-arm 二进制放到 PATH 里。" >&2
     exit 1
 fi
 
