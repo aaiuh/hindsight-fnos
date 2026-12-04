@@ -29,18 +29,6 @@
       "is_docker": false,
       "service_port": "8888",
       "releases": {
-        "1.0.0-21": {
-          "changelog": "升级现在会复用现有运行时，不再重下 660 MB —— 之前暂存了却没被移回，因为 FnDepot 的升级流程不调用 upgrade_callback。修复后整个升级一两分钟完成。另外应用设置里的「资源占用」可以真正改 CPU 核数，重启生效。",
-          "updated_at": "2026-10-20",
-          "os_min_version": "1.1.0",
-          "packages": {
-            "x86": {
-              "download_url": "https://github.com/aaiuh/hindsight-fnos/releases/download/v1.0.0-21/Hindsight-1.0.0-21-x86.fpk",
-              "sha256": "6b6629383b2d05ed3be8facaa9d6b082608812f8485ddac63e4e9850e6de77ad",
-              "size": 73783
-            }
-          }
-        },
         "1.0.0-22": {
           "changelog": "跟随上游 Hindsight 1.0.0-22。原生运行，不依赖 Docker；内置 PostgreSQL 与向量检索，onnx 语义嵌入 + flashrank 重排；含官方管理控制台（需系统已装 Node.js 20 以上）；支持飞牛应用备份与恢复。",
           "updated_at": "2026-10-22",
@@ -148,6 +136,23 @@
               "size": 72434
             }
           }
+        },
+        "1.3.1-3": {
+          "packages": {
+            "arm": {
+              "download_url": "https://github.com/aaiuh/hindsight-fnos/releases/download/v1.3.1-3/Hindsight-1.3.1-3-arm.fpk",
+              "sha256": "ed2f8fee1be68e93557c12e84d1e8e9c36b4c7a58e3cf8890c9f87e40cb7d74b",
+              "size": 72690
+            },
+            "x86": {
+              "download_url": "https://github.com/aaiuh/hindsight-fnos/releases/download/v1.3.1-3/Hindsight-1.3.1-3-x86.fpk",
+              "sha256": "474cc1e62d75b34b5ac1ffb32b45d1d2e41e625b18432d27aacf1c1f9a77d199",
+              "size": 72983
+            }
+          },
+          "updated_at": "2026-12-04",
+          "os_min_version": "1.1.0",
+          "changelog": "跟随上游 Hindsight 1.3.1-3。原生运行，不依赖 Docker；内置 PostgreSQL 与向量检索，onnx 语义嵌入 + flashrank 重排；含官方管理控制台（需系统已装 Node.js 20 以上）；支持飞牛应用备份与恢复。架构：arm / x86。"
         }
       }
     }
