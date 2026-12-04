@@ -21,20 +21,6 @@
 
 ## 安装
 
-推荐加到集合源（本应用是其中一员）：
-
-```
-https://github.com/aaiuh/fnos-apps
-```
-
-也可以只加本仓库：
-
-```
-https://github.com/aaiuh/hindsight-fnos
-```
-
-两种选一种即可 —— 同时加两个，FnDepot 会提示「外部源内容重叠」。
-
 应用说明、装完要做什么、环境要求，见 **[Hindsight/README.md](Hindsight/README.md)**。
 
 ## 这个仓库是什么
