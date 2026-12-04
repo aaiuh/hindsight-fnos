@@ -227,6 +227,11 @@ start_service() {
         chmod go-rwx "${APP_HOME}/.pg0/instances/hindsight/data" 2>/dev/null || true
     fi
 
+    # flashrank 的模型缓存目录必须显式指过来：
+    # flashrank 内部默认 cache_dir="/tmp"（flashrank/Config.py），只看那里；我们把模型
+    # 预置在 $APP_HOME/tmp，不设这个变量它就去 huggingface.co 现下，离线环境直接启动失败。
+    export HINDSIGHT_API_RERANKER_FLASHRANK_CACHE_DIR="${TMPDIR}"
+
     # 模型随包，全离线加载
     export HOME="$APP_HOME"
     export HF_HOME="${RUNTIME}/hf"
