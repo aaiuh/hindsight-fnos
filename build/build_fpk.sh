@@ -47,7 +47,16 @@ echo "[fpk] 运行时 $(numfmt --to=iec "$SIZE")  sha256=${SHA:0:16}…"
 echo "[fpk]       文件 $RUNTIME_FILE  复用标记 $RUNTIME_VER  下载 tag v$RUNTIME_TAG  架构 $ARCH"
 
 # ── fnpack ──────────────────────────────────────────────────────────
-FNPACK="${FNPACK:-$(command -v fnpack || true)}"
+if [ -n "${FNPACK:-}" ]; then
+    # 显式传入时先报告实际检查的路径，避免"找不到 fnpack"却不知道查了哪儿
+    [ -x "$FNPACK" ] || {
+        echo "[fpk] FNPACK 指向的文件不存在或不可执行：$FNPACK" >&2
+        echo "[fpk] 检查：ls -l \"$FNPACK\"；下载见 developer.fnnas.com/docs/cli/fnpack" >&2
+        exit 1
+    }
+else
+    FNPACK="$(command -v fnpack || true)"
+fi
 if [ -z "$FNPACK" ] || [ ! -x "$FNPACK" ]; then
     # 提示里不要写带协议头的地址：CI 的「分发地址只允许 GitHub」守卫会扫 build/，
     # 命中非白名单主机会让构建失败（这些是构建工具地址，不是应用分发地址）。
