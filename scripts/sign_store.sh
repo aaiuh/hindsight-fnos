@@ -28,12 +28,20 @@ META="${META:-}"
 if [ -z "$META" ]; then
     TMPMETA="$(mktemp -d)"
     META="$TMPMETA/runtime-${VER}${SUF}.meta"
-    URL="https://github.com/aaiuh/hindsight-fnos/releases/download/v${VER}/runtime-${VER}${SUF}.meta"
-    echo "[sign] 下载运行时元信息：$URL"
-    curl -fsSL -o "$META" "$URL" || {
-        echo "[sign] 下载失败。Release 里必须带 runtime-${VER}${SUF}.meta（CI 会上传）" >&2
-        exit 1
-    }
+    ASSET="runtime-${VER}${SUF}.meta"
+    URLS=(
+        "https://gh-proxy.com/https://github.com/aaiuh/hindsight-fnos/releases/download/v${VER}/${ASSET}"
+        "https://ghfast.top/https://github.com/aaiuh/hindsight-fnos/releases/download/v${VER}/${ASSET}"
+        "https://github.com/aaiuh/hindsight-fnos/releases/download/v${VER}/${ASSET}"
+    )
+    OK=0
+    for u in "${URLS[@]}"; do
+        echo "[sign] 下载 meta：$u"
+        # --http1.1：部分网络下小文件走 HTTP/2 会被中途断开
+        if curl -fsSL --http1.1 --retry 2 --retry-delay 2 -o "$META" "$u"; then OK=1; break; fi
+        echo "[sign]   该源失败，换下一个" >&2
+    done
+    [ "$OK" = 1 ] || { echo "[sign] 三个源都失败。Release 里必须有 $ASSET" >&2; exit 1; }
 fi
 
 [ -f "$META" ] || { echo "meta 不存在: $META" >&2; exit 1; }
