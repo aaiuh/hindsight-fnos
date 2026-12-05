@@ -29,18 +29,6 @@
       "is_docker": false,
       "service_port": "8888",
       "releases": {
-        "1.3.0": {
-          "changelog": "跟随上游 Hindsight 1.3.0。原生运行，不依赖 Docker；内置 PostgreSQL 与向量检索，onnx 语义嵌入 + flashrank 重排；含官方管理控制台（需系统已装 Node.js 20 以上）；支持飞牛应用备份与恢复。",
-          "updated_at": "2026-11-29",
-          "os_min_version": "1.1.0",
-          "packages": {
-            "x86": {
-              "download_url": "https://github.com/aaiuh/hindsight-fnos/releases/download/v1.3.0/Hindsight-1.3.0-x86.fpk",
-              "sha256": "1b822b2983b3e071cdc749c410923e30db749472ed60a191a6c83a8ed339fbef",
-              "size": 71298
-            }
-          }
-        },
         "1.3.1": {
           "changelog": "跟随上游 Hindsight 1.3.1。原生运行，不依赖 Docker；内置 PostgreSQL 与向量检索，onnx 语义嵌入 + flashrank 重排；含官方管理控制台（需系统已装 Node.js 20 以上）；支持飞牛应用备份与恢复。",
           "updated_at": "2026-12-04",
@@ -178,6 +166,23 @@
           "updated_at": "2026-12-05",
           "os_min_version": "1.1.0",
           "changelog": "跟随上游 Hindsight 1.3.1-10。原生运行，不依赖 Docker；内置 PostgreSQL 与向量检索，onnx 语义嵌入 + flashrank 重排；含官方管理控制台（需系统已装 Node.js 20 以上）；支持飞牛应用备份与恢复。架构：arm / x86。"
+        },
+        "1.3.1-11": {
+          "packages": {
+            "arm": {
+              "download_url": "https://github.com/aaiuh/hindsight-fnos/releases/download/v1.3.1-11/Hindsight-1.3.1-11-arm.fpk",
+              "sha256": "02a6bcc040f73030eab821eb4030433df71287cdc6138be2c80d15745736279b",
+              "size": 69820
+            },
+            "x86": {
+              "download_url": "https://github.com/aaiuh/hindsight-fnos/releases/download/v1.3.1-11/Hindsight-1.3.1-11-x86.fpk",
+              "sha256": "3d4e148aec9cc53ae94d70fb044a777af5917fd74f0eaed593bae7d071a44e45",
+              "size": 69823
+            }
+          },
+          "updated_at": "2026-12-05",
+          "os_min_version": "1.1.0",
+          "changelog": "跟随上游 Hindsight 1.3.1-11。原生运行，不依赖 Docker；内置 PostgreSQL 与向量检索，onnx 语义嵌入 + flashrank 重排；含官方管理控制台（需系统已装 Node.js 20 以上）；支持飞牛应用备份与恢复。架构：arm / x86。"
         }
       }
     }
