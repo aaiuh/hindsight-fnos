@@ -216,6 +216,21 @@ jobs:
           [ "$LINES" -gt 50 ] || { echo "::error::SBOM 内容过少，可能生成失败"; exit 1; }
           grep -q "目标架构：$ARCH" "$SBOM" || { echo "::error::SBOM 架构标注不对"; exit 1; }
 
+      - name: 自检：运行时版本标记必须等于包版本
+        run: |
+          set -euo pipefail
+          FPK=$(ls dist/*.fpk | head -1)
+          T=$(mktemp -d)
+          tar xzf "$FPK" -C "$T" app.tgz
+          tar xzf "$T/app.tgz" -C "$T"
+          GOT=$(sed -n 's/^RUNTIME_VER="\([^"]*\)"/\1/p' "$T/cmd/install_callback")
+          VER_FULL="${VER}"
+          if [ "$GOT" != "$VER_FULL" ]; then
+            echo "::error::install_callback 的 RUNTIME_VER=$GOT，应为 $VER_FULL。修订号被砍掉会让 install_callback 误判『运行时版本匹配』而跳过下载，控制台留在旧产物上（网关前缀 404）。"
+            exit 1
+          fi
+          echo "RUNTIME_VER=$GOT 与包版本一致 ✅"
+
       - name: 自检：分发地址只允许 GitHub
         run: |
           set -euo pipefail

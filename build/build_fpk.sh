@@ -41,7 +41,12 @@ fi
 
 SHA=$(grep '^sha256=' "$META" | cut -d= -f2)
 SIZE=$(grep '^size=' "$META" | cut -d= -f2)
-RUNTIME_VER="$(basename "$META" .meta)"; RUNTIME_VER="${RUNTIME_VER#runtime-}"; RUNTIME_VER="${RUNTIME_VER%%-*}"
+RUNTIME_VER="$(basename "$META" .meta)"; RUNTIME_VER="${RUNTIME_VER#runtime-}"
+# 只去掉架构后缀，**必须保留修订号**（runtime-1.3.1-8-arm → 1.3.1-8）。
+# 之前写成 ${RUNTIME_VER%%-*}，把修订号也砍成了 1.3.1，install_callback 的
+# “版本匹配就跳过下载”因此永远命中：同上游版本内升级（1.3.1-5 → 1.3.1-8）
+# 不会重新下载运行时，控制台仍是旧镜像产物（basePath 为空）→ 网关前缀路径 404。
+RUNTIME_VER="${RUNTIME_VER%-arm}"; RUNTIME_VER="${RUNTIME_VER%-x86}"
 RUNTIME_TAG="$VER"
 echo "[fpk] 运行时 $(numfmt --to=iec "$SIZE")  sha256=${SHA:0:16}…"
 echo "[fpk]       文件 $RUNTIME_FILE  复用标记 $RUNTIME_VER  下载 tag v$RUNTIME_TAG  架构 $ARCH"
