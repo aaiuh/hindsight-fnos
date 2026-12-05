@@ -151,13 +151,18 @@ jobs:
             bash -n "$f" || { echo "语法错误: $f"; rc=1; }
           done
           echo "== python 语法检查（compile，不落盘字节码）=="
-          for f in pkg/ui/serve.py build/publish.py build/gen_sbom.py; do
+          for f in pkg/ui/serve.py pkg/ui/gateway_proxy.py build/publish.py build/gen_sbom.py; do
             python3 -c "import sys; compile(open(sys.argv[1]).read(), sys.argv[1], 'exec')" "$f" \
               || { echo "语法错误: $f"; rc=1; }
           done
           if command -v shellcheck >/dev/null 2>&1; then
             echo "== shellcheck =="
-            shellcheck -S warning pkg/cmd/* pkg/wizard/* || true
+            # 只检查真正带 shebang 的脚本；pkg/wizard/* 是 JSON 配置，别当 shell 解析
+            for f in pkg/cmd/* pkg/wizard/*; do
+              [ -f "$f" ] || continue
+              head -1 "$f" | grep -q '^#!' || continue
+              shellcheck -S warning "$f" || true
+            done
           else
             echo "（未安装 shellcheck，跳过）"
           fi
@@ -214,7 +219,8 @@ jobs:
       - name: 自检：分发地址只允许 GitHub
         run: |
           set -euo pipefail
-          ALLOW='^(github\.com|gh-proxy\.com|ghfast\.top|raw\.githubusercontent\.com|cdn\.jsdelivr\.net|pypi\.org|files\.pythonhosted\.org|huggingface\.co|hf-mirror\.com|127\.0\.0\.1|localhost)$'
+          # registry.npmmirror.com：构建控制台时用的 npm 镜像（构建期依赖，不是应用分发地址）
+          ALLOW='^(github\.com|gh-proxy\.com|ghfast\.top|raw\.githubusercontent\.com|cdn\.jsdelivr\.net|pypi\.org|files\.pythonhosted\.org|huggingface\.co|hf-mirror\.com|registry\.npmmirror\.com|127\.0\.0\.1|localhost)$'
           HOSTS=$(grep -rhoE 'https?://[A-Za-z0-9._-]+' pkg build 2>/dev/null \
                   | sed -E 's|https?://||' | sort -u)
           BAD=$(printf '%s\n' "$HOSTS" | grep -vE "$ALLOW" | grep -v '^$' || true)
