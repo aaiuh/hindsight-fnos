@@ -220,10 +220,10 @@ jobs:
         run: |
           set -euo pipefail
           FPK=$(ls dist/*.fpk | head -1)
-          T=$(mktemp -d)
-          tar xzf "$FPK" -C "$T" app.tgz
-          tar xzf "$T/app.tgz" -C "$T"
-          GOT=$(sed -n 's/^RUNTIME_VER="\([^"]*\)"/\1/p' "$T/cmd/install_callback")
+          # 注意：fnpack 里 app/ 才打成 app.tgz，cmd/ 是包内顶层条目，别去 app.tgz 里找
+          NAME=$(tar tzf "$FPK" | grep -E '(^|/)cmd/install_callback$' | head -1)
+          [ -n "$NAME" ] || { echo "::error::fpk 里没有 cmd/install_callback"; exit 1; }
+          GOT=$(tar xzOf "$FPK" "$NAME" | sed -n 's/^RUNTIME_VER="\([^"]*\)"/\1/p')
           VER_FULL="${VER}"
           if [ "$GOT" != "$VER_FULL" ]; then
             echo "::error::install_callback 的 RUNTIME_VER=$GOT，应为 $VER_FULL。修订号被砍掉会让 install_callback 误判『运行时版本匹配』而跳过下载，控制台留在旧产物上（网关前缀 404）。"

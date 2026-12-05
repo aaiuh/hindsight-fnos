@@ -51,6 +51,16 @@ RUNTIME_TAG="$VER"
 echo "[fpk] 运行时 $(numfmt --to=iec "$SIZE")  sha256=${SHA:0:16}…"
 echo "[fpk]       文件 $RUNTIME_FILE  复用标记 $RUNTIME_VER  下载 tag v$RUNTIME_TAG  架构 $ARCH"
 
+# ── 字节码守卫：本地 py_compile / import 会在 pkg/ 下留 __pycache__ ──────────
+# 打进去后换一个 Python 版本运行就会加载过期字节码（CI 有同样的守卫，
+# 但签名包是在本机打的，必须在这里拦住）。
+if find "$PKG" \( -name '__pycache__' -o -name '*.pyc' \) | grep -q .; then
+    echo "[fpk] 错误：待打包内容含字节码缓存，先清理：" >&2
+    find "$PKG" \( -name '__pycache__' -o -name '*.pyc' \) >&2
+    echo "[fpk] 处理：find pkg -name __pycache__ -prune -exec rm -rf {} +" >&2
+    exit 1
+fi
+
 # ── fnpack ──────────────────────────────────────────────────────────
 if [ -n "${FNPACK:-}" ]; then
     # 显式传入时先报告实际检查的路径，避免"找不到 fnpack"却不知道查了哪儿
