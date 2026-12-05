@@ -126,12 +126,39 @@ if [ -n "${ui_web_port:-}" ]; then
     echo "[install] 管理界面端口设为 ${ui_web_port}"
 fi
 
+verify_tarball() {
+    [ -s "$TARBALL" ] || return 1
+    [ "$SHA" = "__SHA256__" ] && return 0
+    [ "$(sha256sum "$TARBALL" 2>/dev/null | awk '{print $1}')" = "$SHA" ]
+}
+
 download() {
     local url="$1"
-    echo "[install] 尝试下载：$url"
+    echo "[install] 下载：$url"
+    # 已下完且校验通过就别再下一次：之前每次重试都先 rm -f，782 MB 从头开始，
+    # 国内镜像掉一次速就白等半小时。
+    if verify_tarball; then
+        echo "[install] 临时目录里已有完整包且 sha256 匹配，跳过下载"
+        return 0
+    fi
+    # 单连接在国内镜像被限到 70–170 KB/s（782 MB 要一个半小时）；同一条链路
+    # aria2c 16 线程实测 17 MB/s。有 aria2c 就用多线程，没有退回 curl。
+    if command -v aria2c >/dev/null 2>&1; then
+        echo "[install] 使用 aria2c 多线程下载（16 连接）"
+        rm -f "$TARBALL"
+        if aria2c -x16 -s16 -k1M --file-allocation=none --console-log-level=warn \
+                --summary-interval=30 --auto-file-renaming=false --allow-overwrite=true \
+                -d "$(dirname "$TARBALL")" -o "$(basename "$TARBALL")" "$url"; then
+            if verify_tarball; then return 0; fi
+            echo "[install] aria2c 下载完成但 sha256 不匹配" >&2
+            rm -f "$TARBALL"
+            return 1
+        fi
+        echo "[install] aria2c 失败，退回单线程 curl" >&2
+    fi
     rm -f "$TARBALL"
-    # 换源阈值：60 秒内低于 100 KB/s 才放弃。不能设太高——本机实测最快也只有
-    # 0.5 MB/s，阈值抬到 512 KB/s 会把唯一能用的源也判死，变成全部失败。
+    # 换源阈值：60 秒内低于 100 KB/s 才放弃。不能设太高——单连接最好也就 0.2 MB/s，
+    # 阈值抬到 512 KB/s 会把唯一能用的源也判死，变成全部失败。
     if curl -fL --connect-timeout 20 --retry 3 --retry-delay 5 -C - \
             --speed-time 60 --speed-limit 102400 \
             -o "$TARBALL" "$url" 2>&1 | tail -3; then
