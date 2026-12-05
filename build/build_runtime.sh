@@ -67,40 +67,66 @@ FR_DIR="$(find "$WORK/fr" -maxdepth 2 -name "flashrank-*.onnx" -printf '%h\n' | 
 mv "$FR_DIR" "$RUNTIME/flashrank/ms-marco-MiniLM-L-12-v2"
 ls "$RUNTIME/flashrank/ms-marco-MiniLM-L-12-v2" | sed 's/^/    /'
 
-# ── 4b. 官方管理控制台：从上游镜像原样取出，不做任何改动 ─────────────────
-# 控制台是上游发布的 Next.js 产物，随包分发的只是这份产物；
-# 运行它需要系统已装 Node.js（见 NOTICE.md「运行依赖」）。
-say "取官方管理控制台（upstream 镜像内的 control-plane，原样复制）"
-# 优先用与 API 同版本号的镜像标签，保证构建可复现；没有该标签才退回 latest
-CP_IMAGE="${CP_IMAGE:-ghcr.io/vectorize-io/hindsight:${PIP_VER}}"
-if command -v docker >/dev/null 2>&1; then
-    if ! docker pull -q --platform "$PLATFORM" "$CP_IMAGE" >/dev/null 2>&1; then
-        # 退回 latest 会让"同一个版本号"的产物随上游漂移，破坏可复现性。
-        # 构建需要可复现：没有对应标签就失败，除非显式允许。
-        if [ "${HINDSIGHT_ALLOW_LATEST:-0}" != "1" ]; then
-            say "错误：镜像 ghcr.io/vectorize-io/hindsight:${PIP_VER} 不存在。"
-            say "可复现构建要求同标签镜像；确需退回 latest 请显式设置 HINDSIGHT_ALLOW_LATEST=1"
-            exit 1
+# ── 4b. 管理控制台：从上游源码构建（必须带网关前缀）──────────────────────
+# 商店要求接入统一网关：桌面端打开 /app/Hindsight，飞牛校验 NAS 登录后把请求转到
+# 应用的 Unix Socket（见 pkg/ui/gateway_proxy.py）。
+# 上游 next.config.ts 支持 NEXT_PUBLIC_BASE_PATH，**必须**以该前缀构建：
+# 控制台的客户端路由表在构建期固化，无前缀产物挂到网关上深层页面会白屏（实测）。
+# 因此不再从镜像里搬预构建产物，改为源码构建，保证产物与我们的访问路径一致。
+say "构建管理控制台（上游源码 ${CP_SRC_TAG:-v$PIP_VER} + NEXT_PUBLIC_BASE_PATH）"
+CP_BASE_PATH="${CP_BASE_PATH:-/app/Hindsight}"
+CP_SRC_TAG="${CP_SRC_TAG:-v${PIP_VER}}"
+CP_SRC_DIR="${WORK}/cp-src"
+CP_TGZ="${WORK}/hindsight-${CP_SRC_TAG}.tar.gz"
+
+if [ ! -s "$CP_TGZ" ]; then
+    for base in "https://ghfast.top/https://github.com" \
+                "https://gh-proxy.com/https://github.com" \
+                "https://github.com"; do
+        say "  下载源码: ${base}/vectorize-io/hindsight/archive/refs/tags/${CP_SRC_TAG}.tar.gz"
+        if curl -fsSL --http1.1 --retry 2 --max-time 1200 -o "$CP_TGZ" \
+              "${base}/vectorize-io/hindsight/archive/refs/tags/${CP_SRC_TAG}.tar.gz"; then
+            tar tzf "$CP_TGZ" >/dev/null 2>&1 && break
         fi
-        say "警告：显式允许退回 latest（构建不可复现）"
-        CP_IMAGE="ghcr.io/vectorize-io/hindsight:latest"
-        docker pull -q --platform "$PLATFORM" "$CP_IMAGE" >/dev/null
-    fi
-    CP_CID="$(docker create --platform "$PLATFORM" "$CP_IMAGE")"
-    mkdir -p "$RUNTIME/control-plane"
-    docker cp "$CP_CID:/app/control-plane/." "$RUNTIME/control-plane/"
-    CP_DIGEST="$(docker inspect "$CP_IMAGE" --format '{{range .RepoDigests}}{{println .}}{{end}}' | head -1)"
-    docker rm "$CP_CID" >/dev/null
-    {
-        echo "image=$CP_IMAGE"
-        echo "digest=$CP_DIGEST"
-        echo "path=/app/control-plane"
-        echo "note=原样复制，未修改任何文件"
-    } > "$RUNTIME/control-plane-source.txt"
-    say "control-plane: $(du -sh "$RUNTIME/control-plane" | cut -f1)  （$CP_DIGEST）"
-else
-    say "构建环境没有 docker，跳过 control-plane（安装后管理界面会提示缺少控制台）"
+        rm -f "$CP_TGZ"
+    done
 fi
+[ -s "$CP_TGZ" ] || { say "错误：下载上游源码失败（$CP_SRC_TAG）"; exit 1; }
+
+rm -rf "$CP_SRC_DIR"; mkdir -p "$CP_SRC_DIR"
+tar xzf "$CP_TGZ" -C "$CP_SRC_DIR" --strip-components=1 \
+    "hindsight-${CP_SRC_TAG#v}/package.json" \
+    "hindsight-${CP_SRC_TAG#v}/package-lock.json" \
+    "hindsight-${CP_SRC_TAG#v}/.npmrc" \
+    "hindsight-${CP_SRC_TAG#v}/hindsight-control-plane" \
+    "hindsight-${CP_SRC_TAG#v}/hindsight-clients/typescript" 2>/dev/null
+[ -d "$CP_SRC_DIR/hindsight-control-plane" ] || { say "错误：源码包里没有控制台目录"; exit 1; }
+
+if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+    say "错误：构建控制台需要 node/npm（>=20），当前环境没有"
+    exit 1
+fi
+(
+    cd "$CP_SRC_DIR" || exit 1
+    say "  npm ci（registry=${NPM_REGISTRY:-https://registry.npmmirror.com}）"
+    npm ci -w hindsight-control-plane --include-workspace-root --ignore-scripts \
+        --no-audit --no-fund --registry="${NPM_REGISTRY:-https://registry.npmmirror.com}" \
+        || { say "错误：npm ci 失败"; exit 1; }
+    say "  next build（basePath=$CP_BASE_PATH）"
+    NEXT_PUBLIC_BASE_PATH="$CP_BASE_PATH" NODE_ENV=production \
+        npm run build -w hindsight-control-plane || { say "错误：控制台构建失败"; exit 1; }
+)
+CP_OUT="$CP_SRC_DIR/hindsight-control-plane/standalone"
+[ -f "$CP_OUT/server.js" ] || { say "错误：构建产物缺 server.js（$CP_OUT）"; exit 1; }
+rm -rf "$RUNTIME/control-plane"
+cp -a "$CP_OUT" "$RUNTIME/control-plane"
+{
+    echo "source=github.com/vectorize-io/hindsight@${CP_SRC_TAG}"
+    echo "build=NEXT_PUBLIC_BASE_PATH=${CP_BASE_PATH} npm run build -w hindsight-control-plane"
+    echo "gateway=gatewayPrefix ${CP_BASE_PATH} → gatewaySocket hindsight.sock"
+    echo "note=源码构建，非镜像内预构建产物（预构建产物无 basePath，挂网关深层页会白屏）"
+} > "$RUNTIME/control-plane-source.txt"
+say "control-plane: $(du -sh "$RUNTIME/control-plane" | cut -f1)  （basePath=$CP_BASE_PATH）"
 
 # ── 5. 首次启动：让它自己下嵌入模型、装嵌入式 pg（并当作冒烟测试）──────
 say "首次启动（下载嵌入模型 + 安装嵌入式 PostgreSQL，约 5–10 分钟）"

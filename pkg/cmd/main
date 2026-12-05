@@ -22,6 +22,13 @@ UI_SRC="${TRIM_APPDEST}/ui/serve.py"
 CP_DIR="${RUNTIME}/control-plane"
 CP_PID_FILE="${APP_HOME}/cp.pid"
 CP_LOG="${APP_HOME}/cp.log"
+# 统一网关适配器：飞牛把 /app/Hindsight 的请求经 Unix Socket 转来，
+# 控制台本身只监听回环（用 NEXT_PUBLIC_BASE_PATH=/app/Hindsight 构建，自带前缀）
+GW_SRC="${TRIM_APPDEST}/ui/gateway_proxy.py"
+GW_SOCKET="${TRIM_APPDEST}/hindsight.sock"
+GW_PID_FILE="${APP_HOME}/gateway.pid"
+GW_LOG="${APP_HOME}/gateway.log"
+GW_PREFIX="/app/Hindsight"
 NODE_BIN=""
 
 is_running() {
@@ -134,6 +141,47 @@ stop_ui() {
         kill -9 "$(cat "$UI_PID_FILE")" 2>/dev/null || true
     fi
     rm -f "$UI_PID_FILE"
+}
+
+# 统一网关：飞牛校验 NAS 登录后把 /app/Hindsight 的请求转给 $GW_SOCKET，
+# 本适配器再转给控制台端口。控制台用 NEXT_PUBLIC_BASE_PATH 构建、自带前缀，这里只做透明转发。
+gw_running() {
+    [ -f "$GW_PID_FILE" ] || return 1
+    local pid
+    pid=$(cat "$GW_PID_FILE" 2>/dev/null)
+    [ -n "$pid" ] || return 1
+    kill -0 "$pid" 2>/dev/null
+}
+
+stop_gateway() {
+    if gw_running; then
+        kill "$(cat "$GW_PID_FILE")" 2>/dev/null || true
+        sleep 1
+        kill -9 "$(cat "$GW_PID_FILE")" 2>/dev/null || true
+    fi
+    rm -f "$GW_PID_FILE" "$GW_SOCKET"
+}
+
+start_gateway() {
+    [ -x "$UI_PY" ] || { echo "缺少运行时 Python，统一网关未启动" >&2; return 1; }
+    [ -f "$GW_SRC" ] || { echo "缺少网关适配器 $GW_SRC" >&2; return 1; }
+    stop_gateway
+    HINDSIGHT_GATEWAY_SOCKET="$GW_SOCKET" \
+    HINDSIGHT_GATEWAY_PREFIX="$GW_PREFIX" \
+    HINDSIGHT_UI_PORT="$UI_PORT" \
+        nohup "$UI_PY" "$GW_SRC" >> "$GW_LOG" 2>&1 &
+    echo $! > "$GW_PID_FILE"
+    local i
+    for i in $(seq 1 25); do
+        if [ -S "$GW_SOCKET" ]; then
+            echo "统一网关已就绪（${GW_PREFIX} → 127.0.0.1:${UI_PORT}）"
+            return 0
+        fi
+        sleep 0.4
+    done
+    echo "网关适配器未监听：$GW_LOG" >&2
+    tail -5 "$GW_LOG" >&2 2>/dev/null || true
+    return 1
 }
 
 # 仅在官方控制台起不来时使用：用包内 python 在同一个界面端口给出依赖提示，
@@ -278,6 +326,8 @@ start_service() {
             echo "Hindsight 启动完成"
             # 管理界面优先跑官方控制台；起不来才退到依赖提示页
             start_cp || start_ui
+            # 无论界面来自控制台还是提示页，都挂到统一网关上（桌面端走 /app/Hindsight）
+            start_gateway || true
             return 0
         fi
         if ! is_running; then
@@ -297,6 +347,7 @@ stop_service() {
         rm -f "$PID_FILE"
         stop_cp
         stop_ui
+        stop_gateway
         return 0
     fi
     local pid
@@ -312,6 +363,7 @@ stop_service() {
     rm -f "$PID_FILE"
     stop_cp
     stop_ui
+    stop_gateway
 
     # 嵌入式 postgres 由 API 托管，异常退出时可能残留
     # 注意：只按本应用的数据目录精确匹配，避免误伤别的实例
