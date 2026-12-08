@@ -1,0 +1,414 @@
+#!/bin/bash
+### Hindsight 飞牛原生版 —— 服务生命周期
+### appcenter 以 config/privilege 声明的账号（Hindsight）调用本脚本
+
+: "${TRIM_APPDEST:?TRIM_APPDEST is required}"
+: "${TRIM_PKGVAR:?TRIM_PKGVAR is required}"
+
+APP_HOME="${TRIM_PKGVAR}"
+RUNTIME="${TRIM_APPDEST}/runtime"
+VENV_DIR="${RUNTIME}/venv"
+VENV_PY="${VENV_DIR}/bin/hindsight-api"
+ENV_FILE="${APP_HOME}/hindsight.env"
+PID_FILE="${APP_HOME}/hindsight.pid"
+LOG_FILE="${APP_HOME}/hindsight.log"
+# 管理界面 = 官方控制台本体，直接监听界面端口（不做任何页面改写）
+UI_PORT="${HINDSIGHT_UI_PORT:-9999}"
+UI_PID_FILE="${APP_HOME}/ui.pid"
+UI_LOG="${APP_HOME}/ui.log"
+UI_PY="${RUNTIME}/python/bin/python3"
+UI_SRC="${TRIM_APPDEST}/ui/serve.py"
+# 官方管理控制台（上游发布物原样放入运行时目录），需要系统已有 Node.js
+CP_DIR="${RUNTIME}/control-plane"
+CP_PID_FILE="${APP_HOME}/cp.pid"
+CP_LOG="${APP_HOME}/cp.log"
+# 统一网关适配器：飞牛把 /app/Hindsight 的请求经 Unix Socket 转来，
+# 控制台本身只监听回环（用 NEXT_PUBLIC_BASE_PATH=/app/Hindsight 构建，自带前缀）
+GW_SRC="${TRIM_APPDEST}/ui/gateway_proxy.py"
+GW_SOCKET="${TRIM_APPDEST}/hindsight.sock"
+GW_PID_FILE="${APP_HOME}/gateway.pid"
+GW_LOG="${APP_HOME}/gateway.log"
+GW_PREFIX="/app/Hindsight"
+NODE_BIN=""
+
+# 用户可见错误：应用中心会把 TRIM_TEMP_LOGFILE 的内容展示给用户。
+# 规范要求失败时写明确原因并给出处理建议，不能只返回「启动失败」。
+user_error() {
+    echo "$1" >&2
+    if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+        echo "$1" >> "$TRIM_TEMP_LOGFILE" 2>/dev/null || true
+    fi
+}
+
+# PID 文件在重启后可能残留，PID 又会被系统复用：只做 kill -0 会认错进程，
+# status 误报「在运行」，stop 时 kill -9 还会打到别人的进程上。
+# 所以先确认这个 pid 的 cmdline 或 cwd 确实落在本应用目录里。
+pid_is_ours() {
+    local pid="$1" cmd cwd
+    [ -n "$pid" ] || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    cmd=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
+    cwd=$(readlink -f "/proc/$pid/cwd" 2>/dev/null || true)
+    case "$cmd$cwd" in
+        *"$TRIM_APPDEST"*|*"$APP_HOME"*) return 0 ;;
+    esac
+    return 1
+}
+
+is_running() {
+    [ -f "$PID_FILE" ] || return 1
+    local pid
+    pid=$(cat "$PID_FILE" 2>/dev/null)
+    pid_is_ours "$pid"
+}
+
+# 控制台的 Node.js 来自应用中心声明的依赖应用（manifest: install_dep_apps=nodejs_v24），
+# 官方约定路径就是 /var/apps/<dep>/target/bin。不随包分发 Node，也不去别处猜路径。
+NODE_DIR="/var/apps/nodejs_v24/target/bin"
+find_node() {
+    local c major
+    c="${HINDSIGHT_NODE:-${NODE_DIR}/node}"
+    [ -x "$c" ] || return 1
+    major=$("$c" -e 'process.stdout.write(process.versions.node.split(".")[0])' 2>/dev/null || echo 0)
+    [ "${major:-0}" -ge 20 ] 2>/dev/null || return 1
+    echo "$c"
+}
+
+cp_running() {
+    [ -f "$CP_PID_FILE" ] || return 1
+    local pid
+    pid=$(cat "$CP_PID_FILE" 2>/dev/null)
+    pid_is_ours "$pid"
+}
+
+stop_cp() {
+    if cp_running; then
+        local pid
+        pid=$(cat "$CP_PID_FILE")
+        pkill -P "$pid" 2>/dev/null || true
+        kill "$pid" 2>/dev/null || true
+        sleep 2
+        pkill -P "$pid" 2>/dev/null || true
+        kill -9 "$pid" 2>/dev/null || true
+    fi
+    rm -f "$CP_PID_FILE"
+    return 0
+}
+
+start_cp() {
+    if [ ! -f "${CP_DIR}/server.js" ]; then
+        echo "未找到管理控制台（运行时包不含 control-plane），管理界面不可用" >&2
+        return 1
+    fi
+    if ! NODE_BIN=$(find_node); then
+        echo "未找到 Node.js（依赖应用 nodejs_v24 未就绪）——管理界面不可用。" >&2
+        echo "记忆服务与 REST/MCP 不受影响；在应用中心把 Node.js 装好（或重装本应用）后重启即可。" >&2
+        return 1
+    fi
+    stop_cp
+    stop_ui
+    # Next.js standalone 把 HOSTNAME 同时当绑定地址和 next-intl 重写的源站比对：
+    # 写 127.0.0.1 时一侧规范化成 localhost、另一侧保留字面量，重写被判成跨域，
+    # 每个页面 307 跳自己（上游 issue #4379）。改按 localhost 绑定，再用
+    # --dns-result-order=ipv4first 把实际监听钉回 IPv4，效果等价而比对通过。
+    UI_BIND="${HINDSIGHT_UI_HOST:-127.0.0.1}"
+    case "$UI_BIND" in
+        127.0.0.1|::1|localhost) UI_BIND="localhost" ;;
+    esac
+    (
+        cd "$CP_DIR" || exit 1
+        PATH="$(dirname "$NODE_BIN"):$PATH" \
+        HOSTNAME="$UI_BIND" \
+        PORT="$UI_PORT" \
+        NODE_OPTIONS="--dns-result-order=ipv4first" \
+        NODE_ENV=production \
+        HINDSIGHT_CP_DATAPLANE_API_URL="http://127.0.0.1:${HINDSIGHT_API_PORT}" \
+        nohup "$NODE_BIN" server.js >> "$CP_LOG" 2>&1 &
+        echo $! > "$CP_PID_FILE"
+    )
+    local i
+    for i in $(seq 1 60); do
+        if curl -fsS "http://127.0.0.1:${UI_PORT}/api/health" >/dev/null 2>&1; then
+            echo "管理控制台已启动（node $("$NODE_BIN" -v 2>/dev/null)，端口 ${UI_PORT}）"
+            return 0
+        fi
+        cp_running || break
+        sleep 1
+    done
+    echo "管理控制台启动失败，详情见 $CP_LOG" >&2
+    tail -5 "$CP_LOG" >&2 2>/dev/null || true
+    return 1
+}
+
+ui_running() {
+    [ -f "$UI_PID_FILE" ] || return 1
+    local pid
+    pid=$(cat "$UI_PID_FILE" 2>/dev/null)
+    pid_is_ours "$pid"
+}
+
+stop_ui() {
+    if ui_running; then
+        kill "$(cat "$UI_PID_FILE")" 2>/dev/null || true
+        sleep 1
+        kill -9 "$(cat "$UI_PID_FILE")" 2>/dev/null || true
+    fi
+    rm -f "$UI_PID_FILE"
+}
+
+# 统一网关：飞牛校验 NAS 登录后把 /app/Hindsight 的请求转给 $GW_SOCKET，
+# 本适配器再转给控制台端口。控制台用 NEXT_PUBLIC_BASE_PATH 构建、自带前缀，这里只做透明转发。
+gw_running() {
+    [ -f "$GW_PID_FILE" ] || return 1
+    local pid
+    pid=$(cat "$GW_PID_FILE" 2>/dev/null)
+    pid_is_ours "$pid"
+}
+
+stop_gateway() {
+    if gw_running; then
+        kill "$(cat "$GW_PID_FILE")" 2>/dev/null || true
+        sleep 1
+        kill -9 "$(cat "$GW_PID_FILE")" 2>/dev/null || true
+    fi
+    rm -f "$GW_PID_FILE" "$GW_SOCKET"
+}
+
+start_gateway() {
+    [ -x "$UI_PY" ] || { echo "缺少运行时 Python，统一网关未启动" >&2; return 1; }
+    [ -f "$GW_SRC" ] || { echo "缺少网关适配器 $GW_SRC" >&2; return 1; }
+    stop_gateway
+    HINDSIGHT_GATEWAY_SOCKET="$GW_SOCKET" \
+    HINDSIGHT_GATEWAY_PREFIX="$GW_PREFIX" \
+    HINDSIGHT_GATEWAY_WRITE="${HINDSIGHT_GATEWAY_WRITE:-admin}" \
+    HINDSIGHT_UI_PORT="$UI_PORT" \
+        nohup "$UI_PY" "$GW_SRC" >> "$GW_LOG" 2>&1 &
+    echo $! > "$GW_PID_FILE"
+    local i
+    for i in $(seq 1 25); do
+        if [ -S "$GW_SOCKET" ]; then
+            echo "统一网关已就绪（${GW_PREFIX} → 127.0.0.1:${UI_PORT}）"
+            return 0
+        fi
+        sleep 0.4
+    done
+    echo "网关适配器未监听：$GW_LOG" >&2
+    tail -5 "$GW_LOG" >&2 2>/dev/null || true
+    return 1
+}
+
+# 仅在官方控制台起不来时使用：用包内 python 在同一个界面端口给出依赖提示，
+# 保证用户点开图标不会看到一个空端口。正常路径下这个服务不会启动。
+start_ui() {
+    [ -x "$UI_PY" ] || return 0
+    [ -f "$UI_SRC" ] || return 0
+    stop_ui
+    HINDSIGHT_UI_PORT="$UI_PORT" \
+    HINDSIGHT_API_PORT="${HINDSIGHT_API_PORT}" \
+        nohup "$UI_PY" "$UI_SRC" >> "$UI_LOG" 2>&1 &
+    echo $! > "$UI_PID_FILE"
+    local i
+    for i in $(seq 1 20); do
+        curl -fsS "http://127.0.0.1:${UI_PORT}/health" >/dev/null 2>&1 && return 0
+        sleep 0.5
+    done
+    echo "依赖提示页未就绪：$UI_LOG" >&2
+    return 0
+}
+
+ensure_env_file() {
+    [ -f "$ENV_FILE" ] && return 0
+    cat > "$ENV_FILE" <<'ENVEOF'
+# Hindsight 运行参数（改完重启应用生效）
+# 默认仅监听本机；本服务无内置鉴权，改成 0.0.0.0 等于对全内网开放。
+HINDSIGHT_API_HOST=127.0.0.1
+HINDSIGHT_API_PORT=8888
+HINDSIGHT_API_LOG_LEVEL=info
+HINDSIGHT_API_EMBEDDINGS_PROVIDER=onnx
+HINDSIGHT_API_RERANKER_PROVIDER=flashrank
+# 事实抽取需要一个大模型。默认 none = 装完就能启动，但暂不抽取记忆。
+# 换成 openai / ollama / litellm 等并填好 BASE_URL、MODEL、API_KEY 后重启即可使用。
+HINDSIGHT_API_LLM_PROVIDER=none
+HINDSIGHT_API_LLM_BASE_URL=
+HINDSIGHT_API_LLM_MODEL=
+HINDSIGHT_API_LLM_API_KEY=
+# 知识库嵌入：text = 复用记忆库的 ONNX 嵌入（无需 torch）
+HINDSIGHT_API_KB_EMBEDDINGS_PROVIDER=text
+# 桌面端权限：admin=只有管理员能写（默认），any=任何已登录用户可读写
+HINDSIGHT_GATEWAY_WRITE=admin
+# 管理界面端口（只绑回环，桌面端经统一网关 /app/Hindsight 访问）
+HINDSIGHT_UI_PORT=9999
+HF_ENDPOINT=https://hf-mirror.com
+ENVEOF
+    chmod 600 "$ENV_FILE"
+}
+
+start_service() {
+    if is_running; then
+        echo "Hindsight 已在运行 (pid=$(cat "$PID_FILE"))"
+        return 0
+    fi
+    if [ ! -x "$VENV_PY" ]; then
+        user_error "启动失败：运行时缺失（$VENV_PY）。请在应用中心卸载后重新安装本应用。"
+        return 1
+    fi
+
+    mkdir -p "$APP_HOME/tmp" "$APP_HOME/.pg0"
+    ensure_env_file
+
+    # ── venv 修复：构建机上的绝对路径在飞牛上不存在，全部改指包内 python ──
+    fix_venv() {
+        local py base sb lim
+        base="${RUNTIME}/python/bin"
+        py="$base/python3"
+        [ -x "$py" ] || { user_error "启动失败：运行时缺少包内 Python（$py）。请在应用中心卸载后重新安装本应用。"; return 1; }
+        mkdir -p "${VENV_DIR}/bin"
+        ln -sfn "$py" "${VENV_DIR}/bin/python"
+        ln -sfn python "${VENV_DIR}/bin/python3"
+        local ver
+        ver=$("$py" -c 'import sys;print("%d.%d"%sys.version_info[:2])' 2>/dev/null || echo "")
+        [ -n "$ver" ] && ln -sfn python "${VENV_DIR}/bin/python${ver}"
+        if [ -f "${VENV_DIR}/pyvenv.cfg" ]; then
+            sed -i "s|^home = .*|home = ${base}|" "${VENV_DIR}/pyvenv.cfg"
+        fi
+        # 控制台脚本的 shebang 还指着构建机的 venv 路径
+        sb="#!${py}"
+        lim=${#sb}
+        [ "$lim" -le 120 ] || { user_error "启动失败：安装路径过长（$lim 字符），脚本无法运行。请把应用安装到更短的路径（如存储空间根目录）。"; return 1; }
+        local f
+        for f in "${VENV_DIR}"/bin/*; do
+            [ -f "$f" ] || continue
+            [ -L "$f" ] && continue
+            head -c 2 "$f" 2>/dev/null | grep -q '#!' || continue
+            sed -i "1s|^#!.*python[0-9.]*$|${sb}|" "$f"
+        done
+        return 0
+    }
+    fix_venv || return 1
+
+    # 重排模型：flashrank 只认 <cache_dir>/ms-marco-MiniLM-L-12-v2
+    export TMPDIR="$APP_HOME/tmp"
+    if [ -d "${RUNTIME}/flashrank/ms-marco-MiniLM-L-12-v2" ] && \
+       [ ! -d "${TMPDIR}/ms-marco-MiniLM-L-12-v2" ]; then
+        cp -a "${RUNTIME}/flashrank/ms-marco-MiniLM-L-12-v2" "${TMPDIR}/" 2>/dev/null || true
+    fi
+
+    # 嵌入式 PostgreSQL：二进制随包，数据在本应用的数据目录
+    if [ -d "${RUNTIME}/pg0/installation" ]; then
+        rm -rf "${APP_HOME}/.pg0/installation"
+        ln -sfn "${RUNTIME}/pg0/installation" "${APP_HOME}/.pg0/installation"
+    fi
+    # PostgreSQL 只认 0700/0750；备份/恢复后可能被放宽
+    if [ -d "${APP_HOME}/.pg0/instances/hindsight/data" ]; then
+        chmod go-rwx "${APP_HOME}/.pg0/instances/hindsight/data" 2>/dev/null || true
+    fi
+
+    # flashrank 的模型缓存目录必须显式指过来：
+    # flashrank 内部默认 cache_dir="/tmp"（flashrank/Config.py），只看那里；我们把模型
+    # 预置在 $APP_HOME/tmp，不设这个变量它就去 huggingface.co 现下，离线环境直接启动失败。
+    export HINDSIGHT_API_RERANKER_FLASHRANK_CACHE_DIR="${TMPDIR}"
+
+    # 模型随包，全离线加载
+    export HOME="$APP_HOME"
+    export HF_HOME="${RUNTIME}/hf"
+    export HF_HUB_OFFLINE=1
+    export HF_HUB_DISABLE_XET=1
+    export TRANSFORMERS_VERBOSITY=error
+    # 知识库（knowledge banks）嵌入：上游默认 provider=local，走 sentence-transformers，
+    # 一 import 就要 torch —— 本地运行时是 ONNX slim 版，没有也装不下 torch，
+    # 结果文本入库立刻 ModuleNotFoundError: No module named 'torch'，搜索同样 500。
+    # text = 复用记忆库那套 ONNX 嵌入（multilingual-e5-small，384 维，纯文本）。
+    # 需要图片/视频检索时，在 hindsight.env 里换成 gemini/openai 等多模态 provider。
+    export HINDSIGHT_API_KB_EMBEDDINGS_PROVIDER="${HINDSIGHT_API_KB_EMBEDDINGS_PROVIDER:-text}"
+
+    # 默认只监听回环：本服务不自带请求鉴权，绑 0.0.0.0 等于把记忆库暴露给整个内网。
+    # 确需内网直连时，在 hindsight.env 里显式设置 HINDSIGHT_API_HOST=0.0.0.0。
+    export HINDSIGHT_API_HOST="${HINDSIGHT_API_HOST:-127.0.0.1}"
+    export HINDSIGHT_API_PORT="${HINDSIGHT_API_PORT:-8888}"
+    export HINDSIGHT_CP_DATAPLANE_API_URL="http://127.0.0.1:${HINDSIGHT_API_PORT}"
+
+    # 用户可在 $ENV_FILE 覆盖任意变量（LLM provider/base/model/key 等）
+    set -a
+    # shellcheck disable=SC1090
+    . "$ENV_FILE"
+    set +a
+    # UI_PORT 在第 16 行就按环境变量取过一次了，那时还没 source env 文件；
+    # 这里重新取，否则用户在 hindsight.env 里改 HINDSIGHT_UI_PORT 完全无效
+    UI_PORT="${HINDSIGHT_UI_PORT:-$UI_PORT}"
+
+    echo "启动 Hindsight：$VENV_PY (port=${HINDSIGHT_API_PORT}, user=$(id -un 2>/dev/null || echo unknown))"
+    # 切到应用目录：hindsight-api 会往上层目录找 .env，若在别的目录下启动
+    # 会误读无关的 .env（甚至因权限报错），所以固定 cwd
+    cd "$APP_HOME" || return 1
+
+    # privilege 是 run-as: package，本脚本已以应用账号运行，直接启动即可；
+    # 不要改成 root + 降权，否则应用中心判定不出运行状态。
+    nohup "$VENV_PY" --host "$HINDSIGHT_API_HOST" --port "$HINDSIGHT_API_PORT" \
+        >> "$LOG_FILE" 2>&1 &
+    echo $! > "$PID_FILE"
+
+    # 等健康检查通过（最多 180s，首次启动要建库并加载模型）
+    for _ in $(seq 1 90); do
+        if curl -fsS "http://127.0.0.1:${HINDSIGHT_API_PORT}/health" >/dev/null 2>&1; then
+            echo "Hindsight 启动完成"
+            # 管理界面优先跑官方控制台；起不来才退到依赖提示页
+            start_cp || start_ui
+            # 无论界面来自控制台还是提示页，都挂到统一网关上（桌面端走 /app/Hindsight）
+            start_gateway || true
+            return 0
+        fi
+        if ! is_running; then
+            user_error "启动失败：服务进程已退出。详细日志见 /var/log/apps/Hindsight.log 或应用数据目录下的 hindsight.log。"
+            tail -20 "$LOG_FILE" >&2
+            return 1
+        fi
+        sleep 2
+    done
+    user_error "启动超时：服务在 180 秒内没有就绪（仍在后台运行）。首次启动会建库并加载模型，可稍后在应用中心查看状态；若一直失败，请查看日志 hindsight.log。"
+    return 1
+}
+
+stop_service() {
+    if ! is_running; then
+        echo "Hindsight 未在运行"
+        rm -f "$PID_FILE"
+        stop_cp
+        stop_ui
+        stop_gateway
+        return 0
+    fi
+    local pid
+    pid=$(cat "$PID_FILE")
+    echo "停止 Hindsight (pid=$pid)"
+    # 先收子进程：父进程一死，pkill -P <pid> 就匹配不到任何东西，孤儿会继续占着端口
+    pkill -P "$pid" 2>/dev/null || true
+    kill "$pid" 2>/dev/null || true
+    for _ in $(seq 1 40); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 1
+    done
+    pkill -P "$pid" 2>/dev/null || true
+    kill -9 "$pid" 2>/dev/null || true
+    rm -f "$PID_FILE"
+    stop_cp
+    stop_ui
+    stop_gateway
+
+    # 嵌入式 postgres 由 API 托管，异常退出时可能残留
+    # 注意：只按本应用的数据目录精确匹配，避免误伤别的实例
+    local pgpid
+    pgpid=$(pgrep -f "postgres -D ${APP_HOME}/.pg0/instances/hindsight/data" 2>/dev/null || true)
+    if [ -n "$pgpid" ]; then
+        kill $pgpid 2>/dev/null || true
+        sleep 2
+        kill -9 $pgpid 2>/dev/null || true
+    fi
+    return 0
+}
+
+case "$1" in
+    start)   start_service || exit 1 ;;
+    stop)    stop_service ;;
+    status)  if is_running; then echo "Hindsight is running"; exit 0; else echo "Hindsight is not running"; exit 3; fi ;;
+    *)       exit 1 ;;
+esac

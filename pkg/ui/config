@@ -1,0 +1,19 @@
+{
+  ".url": {
+    "Hindsight.main": {
+      "noDisplay": false,
+      "allUsers": true,
+      "fileTypes": [],
+      "control": {
+        "accessPerm": "editable"
+      },
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/Hindsight",
+      "gatewaySocket": "hindsight.sock",
+      "url": "/app/Hindsight/dashboard",
+      "title": "Hindsight 记忆库",
+      "icon": "images/icon_{0}.png"
+    }
+  }
+}
