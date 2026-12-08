@@ -4,8 +4,8 @@
     "items": [
       {
         "type": "text",
-        "field": "ui_port",
-        "label": "API 端口",
+        "field": "api_port",
+        "label": "API 端口（REST / MCP）",
         "rules": [
           {
             "required": true,
@@ -13,7 +13,7 @@
           }
         ],
         "options": [],
-        "helpText": "Hindsight 的 REST 与 MCP 接口端口，默认 8888。管理界面固定使用 9999，内网可用浏览器直接打开 http://<NAS地址>:9999。",
+        "helpText": "Hindsight 的 REST 与 MCP 接口端口，默认 8888，只监听回环地址。管理界面经飞牛统一网关打开（/app/Hindsight），不单独占用端口；确需局域网直连接口时，另在 hindsight.env 里改 HINDSIGHT_API_HOST。",
         "initValue": "8888"
       }
     ]
@@ -27,7 +27,7 @@
         "label": "需要 Node.js（仅管理界面用）",
         "rules": [],
         "options": [],
-        "helpText": "管理界面需要 Node.js 20 及以上版本（建议 22 或 24），本应用不随包携带。请先在应用中心安装 Node.js 应用；已安装的会直接复用，无需额外配置。未安装也能正常安装本应用：记忆服务与 REST/MCP 接口照常工作，只有管理界面会显示提示页；装好 Node.js 后把本应用停止再启动即可生效，不必重装、数据不动。",
+        "helpText": "管理控制台需要 Node.js 20 及以上。本应用已声明依赖应用 nodejs_v24，应用中心安装时会一并装好，无需手动处理。万一依赖未就绪，记忆服务与 REST/MCP 接口照常工作，只有管理界面显示「控制台未就绪」提示页；装好后停止再启动即可。",
         "initValue": ""
       }
     ]
@@ -41,7 +41,7 @@
         "label": "安装需要下载运行时",
         "rules": [],
         "options": [],
-        "helpText": "安装时会自动下载约 680 MB 运行时（自带 Python、语义模型、嵌入式 PostgreSQL 与官方管理控制台），按国内镜像优先的顺序尝试。数据将保存到 /vol1/@appdata/Hindsight，卸载时默认保留。装完服务即可启动；要真正抽取记忆，还需在 hindsight.env 里填一个 OpenAI 兼容的大模型地址（默认未配置）。",
+        "helpText": "安装时会自动下载约 750 MB 运行时（自带 Python、语义模型、嵌入式 PostgreSQL 与官方管理控制台），按国内镜像测速择优下载。数据保存在应用数据目录（卸载默认保留）。装完服务即可启动；要抽取记忆还需在 hindsight.env 里填 OpenAI 兼容的大模型地址。",
         "initValue": ""
       }
     ]

@@ -89,8 +89,10 @@ validate_port() {
 }
 
 ENV_FILE="${TRIM_PKGVAR}/hindsight.env"
-if [ -n "${ui_port:-}" ]; then
-    validate_port "$ui_port"
+# 向导字段名是 api_port（旧版本叫 ui_port，名字有歧义，保留兼容）
+WIZARD_PORT="${api_port:-${ui_port:-}}"
+if [ -n "$WIZARD_PORT" ]; then
+    validate_port "$WIZARD_PORT"
     mkdir -p "$TRIM_PKGVAR"
     if [ ! -f "$ENV_FILE" ]; then
         if [ -f "${TRIM_APPDEST}/defaults/hindsight.env" ]; then
@@ -112,9 +114,9 @@ if [ -n "${ui_port:-}" ]; then
                 > "$ENV_FILE"
         fi
     fi
-    sed -i "s|^HINDSIGHT_API_PORT=.*|HINDSIGHT_API_PORT=${ui_port}|" "$ENV_FILE"
+    sed -i "s|^HINDSIGHT_API_PORT=.*|HINDSIGHT_API_PORT=${WIZARD_PORT}|" "$ENV_FILE"
     chmod 600 "$ENV_FILE" 2>/dev/null || true
-    echo "[install] API 端口设为 ${ui_port}"
+    echo "[install] API 端口设为 ${WIZARD_PORT}"
 fi
 
 verify_tarball() {
