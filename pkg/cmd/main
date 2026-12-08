@@ -275,12 +275,15 @@ start_service() {
         sb="#!${py}"
         lim=${#sb}
         [ "$lim" -le 120 ] || { user_error "启动失败：安装路径过长（$lim 字符），脚本无法运行。请把应用安装到更短的路径（如存储空间根目录）。"; return 1; }
+        # 路径里若含 \ & | 会破坏 sed 的替换串，先转义（安装路径由用户选，不能假设干净）
+        local sb_esc
+        sb_esc=$(printf '%s' "$sb" | sed 's/[\\&|]/\\&/g')
         local f
         for f in "${VENV_DIR}"/bin/*; do
             [ -f "$f" ] || continue
             [ -L "$f" ] && continue
             head -c 2 "$f" 2>/dev/null | grep -q '#!' || continue
-            sed -i "1s|^#!.*python[0-9.]*$|${sb}|" "$f"
+            sed -i "1s|^#!.*python[0-9.]*$|${sb_esc}|" "$f"
         done
         return 0
     }
@@ -395,10 +398,16 @@ stop_service() {
     stop_gateway
 
     # 嵌入式 postgres 由 API 托管，异常退出时可能残留
-    # 注意：只按本应用的数据目录精确匹配，避免误伤别的实例
-    local pgpid
-    pgpid=$(pgrep -f "postgres -D ${APP_HOME}/.pg0/instances/hindsight/data" 2>/dev/null || true)
-    if [ -n "$pgpid" ]; then
+    # 按 /proc/<pid>/cmdline 做固定字符串比对：pgrep -f 是正则，
+    # 路径里的 `.pg0` 会被当成通配，可能误伤别的实例
+    local pgpid="" p
+    for p in $(pgrep -x postgres 2>/dev/null || true); do
+        if tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null \
+             | grep -qF -- "-D ${APP_HOME}/.pg0/instances/hindsight/data"; then
+            pgpid="$pgpid $p"
+        fi
+    done
+    if [ -n "${pgpid// /}" ]; then
         kill $pgpid 2>/dev/null || true
         sleep 2
         kill -9 $pgpid 2>/dev/null || true
