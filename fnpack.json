@@ -27,7 +27,25 @@
       "run_as": "package",
       "install_type": "",
       "is_docker": false,
-      "releases": {}
+      "releases": {
+        "1.3.1-1": {
+          "packages": {
+            "arm": {
+              "download_url": "https://github.com/aaiuh/hindsight-fnos/releases/download/v1.3.1-1/Hindsight-1.3.1-1-arm.fpk",
+              "sha256": "6eec0d1284ad617cfeedf75f652ef3510eda8ca23495309ffd8f37d699118eda",
+              "size": 75051
+            },
+            "x86": {
+              "download_url": "https://github.com/aaiuh/hindsight-fnos/releases/download/v1.3.1-1/Hindsight-1.3.1-1-x86.fpk",
+              "sha256": "17f7052a3c86c504e38708540011402af284e630bff4ad960f4ca6ae42215351",
+              "size": 75037
+            }
+          },
+          "updated_at": "2026-12-08",
+          "os_min_version": "1.2.1200",
+          "changelog": "跟随上游 Hindsight 1.3.1-1。原生运行，不依赖 Docker；内置 PostgreSQL 与向量检索，onnx 语义嵌入 + flashrank 重排；含官方管理控制台（依赖应用 nodejs_v24，安装时自动装好）；支持飞牛应用备份与恢复。架构：arm / x86。"
+        }
+      }
     }
   }
 }
