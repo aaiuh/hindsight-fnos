@@ -20,17 +20,14 @@
 | 系统 | fnOS 1.2.1200 及以上 |
 | 架构 | **x86_64**（已验证）；ARM64 有包但**尚未在真机验证** |
 | Node.js | 20 以上，由依赖应用 `nodejs_v24` 提供（安装时自动装好） |
-| 磁盘 | 轻量包几十 KB，运行时约 1.9 GB 安装时自动下载；离线包约 700 MB，自带运行时 |
+| 磁盘 | 安装包约 700 MB（自带运行时，解开后约 1.9 GB）；数据另计 |
 | 内存 | 建议 ≥ 2 GB 可用 |
 
 未配置大模型也能启动与读写记忆，只是不抽取事实。
 
 ## 安装
 
-在飞牛应用中心搜索安装，或「本地安装」选择 `Hindsight-<版本>-<架构>.fpk`。
-
-- `Hindsight-<版本>-<架构>.fpk`：轻量包，安装时下载运行时（需要能访问 GitHub / 镜像源）。
-- `Hindsight-<版本>-<架构>-offline.fpk`：离线包，自带运行时，**安装全程不联网**（适合离线 NAS 或不想等下载时）。
+在飞牛应用中心搜索安装，或「本地安装」选择 `Hindsight-<版本>-<架构>.fpk`（安装包已自带运行时，安装全程不联网）。
 
 安装后服务自动启动，桌面图标 / 应用中心「打开」进入管理控制台：
 
@@ -57,11 +54,8 @@
 # 1. 组装运行时（需要 node ≥ 20、uv；会下载模型并初始化嵌入式 PostgreSQL）
 PIP_VER=1.3.1 ARCH=x86 bash build/build_runtime.sh 1.3.1-1 dist
 
-# 2. 打 fpk（--nosign 用于自建源；商店提交需签名）
-FNPACK=fnpack bash build/build_fpk.sh 1.3.1-1 dist/runtime-1.3.1.meta dist/store x86
-
-# 2b. 打离线包（自带运行时，安装不联网；必须给运行时 tar.zst 本体）
-BUNDLE=1 FNPACK=fnpack bash build/build_fpk.sh 1.3.1-1 dist/hindsight-runtime-1.3.1-1.tar.zst dist/offline x86
+# 2. 打 fpk（自带运行时，安装不联网；--nosign 用于自建源，商店提交需签名）
+FNPACK=fnpack bash build/build_fpk.sh 1.3.1-1 dist/hindsight-runtime-1.3.1-1.tar.zst dist/store x86
 
 # 3. 签名（商店提交）
 SIGN_KEY=./developer.key SIGN_CERT=./developer.crt FNPACK=fnpack \

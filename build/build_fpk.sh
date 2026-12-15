@@ -1,12 +1,11 @@
 #!/bin/bash
-### 打 fpk（默认轻量包：只有脚本与元数据，运行时由 install_callback 下载；
-### BUNDLE=1 打离线包：把运行时 tar.zst 一起放进 app/runtime.tar.zst，安装全程不联网）
+### 打 fpk（默认自带运行时，安装全程不联网；BUNDLE=0 打轻量包，运行时由 install_callback 下载）
 ###
-### 用法：build_fpk.sh <version> <运行时 tar.zst 或 .meta> <输出目录> [arch]
+### 用法：build_fpk.sh <version> <运行时 tar.zst（BUNDLE=0 时可用 .meta）> <输出目录> [arch]
 ###
 ### 环境变量：
 ###   ARCH=x86|arm        目标架构（默认 x86）
-###   BUNDLE=1            打离线包（必须给运行时 tar.zst 本体，不能只给 .meta）
+###   BUNDLE=1|0          1=自带运行时（默认，必须给 tar.zst 本体）；0=不带运行时（可用 .meta）
 ###   FNPACK=<路径>       fnpack 可执行文件（默认从 PATH 找）
 ###   SIGN_KEY=<私钥路径> 提供时打签名包（商店提交用）
 ###   SIGN_CERT=<证书路径> 与 SIGN_KEY 配套
@@ -93,14 +92,14 @@ cp "$PKG/ICON.PNG" "$PKG/ICON_256.PNG" "$STAGE/"
 cp -a "$PKG/ui" "$STAGE/app/ui"
 cp -a "$PKG/defaults" "$STAGE/app/defaults"
 
-# 离线包：运行时 tar.zst 随 app.tgz 解到 target 目录，install_callback 见到它就跳过下载
-if [ "${BUNDLE:-0}" = "1" ]; then
+# 运行时 tar.zst 随 app.tgz 解到 target 目录，install_callback 见到它就跳过下载
+if [ "${BUNDLE:-1}" = "1" ]; then
     if [ "${RUNTIME_ARG##*.}" = "meta" ] || [ ! -f "$RUNTIME_ARG" ]; then
-        echo "[fpk] BUNDLE=1 需要运行时 tar.zst 本体（$RUNTIME_ARG 只是 meta），离线包没法只带 meta" >&2
+        echo "[fpk] BUNDLE=1（自带运行时）需要运行时 tar.zst 本体，拿到的是 meta：$RUNTIME_ARG" >&2
         exit 1
     fi
     cp "$RUNTIME_ARG" "$STAGE/app/runtime.tar.zst"
-    echo "[fpk] 离线包：附带运行时 $(numfmt --to=iec "$(stat -c %s "$RUNTIME_ARG")")"
+    echo "[fpk] 自带运行时：附带 $(numfmt --to=iec "$(stat -c %s "$RUNTIME_ARG")")"
 fi
 
 # LICENSE 放包根（fnpack 只认根上这个已知文件名，与官方示例目录结构一致）；
@@ -144,8 +143,8 @@ Hindsight 飞牛原生版
 备份前会自动停服务，保证 PostgreSQL 数据一致。
 EOS
 sed -i "s|ARCHPLACEHOLDER|$ARCH|g" "$STAGE/app/INSTALL-NOTES.txt"
-if [ "${BUNDLE:-0}" = "1" ]; then
-    sed -i 's|安装时由 install_callback 从下载源拉取到本目录的 runtime/。|本包为离线包，已自带运行时压缩包，安装时直接解压到本目录的 runtime/，全程不联网。|' \
+if [ "${BUNDLE:-1}" = "1" ]; then
+    sed -i 's|安装时由 install_callback 从下载源拉取到本目录的 runtime/。|已打进本安装包，安装时直接解压到本目录的 runtime/，全程不联网。|' \
         "$STAGE/app/INSTALL-NOTES.txt"
 fi
 

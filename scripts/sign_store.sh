@@ -11,6 +11,8 @@
 ###
 ### 参数：<版本> [架构 x86|arm]
 ### 可选环境变量：META=<本地 runtime-x.y.z.meta 路径>（不给则从 Release 下载）
+###   RUNTIME_TAR=<本地 hindsight-runtime-*.tar.zst>（不给则从 Release 下载）
+###   BUNDLE=1（默认）自带运行时；BUNDLE=0 只打轻量包
 set -euo pipefail
 
 VER="${1:?用法: sign_store.sh <版本> <x86|arm>}"
@@ -46,13 +48,40 @@ fi
 
 [ -f "$META" ] || { echo "meta 不存在: $META" >&2; exit 1; }
 
+# 默认打自带运行时的包（安装不联网），需要 runtime tar.zst 本体
+BUNDLE="${BUNDLE:-1}"
+if [ "$BUNDLE" = "1" ]; then
+    RUNTIME_TAR="${RUNTIME_TAR:-}"
+    if [ -z "$RUNTIME_TAR" ]; then
+        TMPRT="${TMPMETA:-$(mktemp -d)}"
+        RUNTIME_TAR="$TMPRT/hindsight-runtime-${VER}${SUF}.tar.zst"
+        if [ ! -f "$RUNTIME_TAR" ]; then
+            ASSET_RT="hindsight-runtime-${VER}${SUF}.tar.zst"
+            OK=0
+            for u in \
+                "https://gh-proxy.com/https://github.com/aaiuh/hindsight-fnos/releases/download/v${VER}/${ASSET_RT}" \
+                "https://ghfast.top/https://github.com/aaiuh/hindsight-fnos/releases/download/v${VER}/${ASSET_RT}" \
+                "https://github.com/aaiuh/hindsight-fnos/releases/download/v${VER}/${ASSET_RT}"; do
+                echo "[sign] 下载运行时：$u"
+                if curl -fL --retry 2 --retry-delay 3 -C - -o "$RUNTIME_TAR" "$u"; then OK=1; break; fi
+                echo "[sign]   该源失败，换下一个" >&2
+            done
+            [ "$OK" = 1 ] || { echo "[sign] 运行时下载失败；可先用 RUNTIME_TAR=<本地 tar.zst> 指定" >&2; exit 1; }
+        fi
+    fi
+    [ -f "$RUNTIME_TAR" ] || { echo "运行时 tar 不存在: $RUNTIME_TAR" >&2; exit 1; }
+    FPK_ARG="$RUNTIME_TAR"
+else
+    FPK_ARG="$META"
+fi
+
 echo "[sign] 版本 $VER  架构 $ARCH"
 echo "[sign] 证书 $SIGN_CERT"
 OUT="$ROOT/dist/store"
 mkdir -p "$OUT"
 
-SIGN_KEY="$SIGN_KEY" SIGN_CERT="$SIGN_CERT" \
-    bash "$ROOT/build/build_fpk.sh" "$VER" "$META" "$OUT" "$ARCH"
+SIGN_KEY="$SIGN_KEY" SIGN_CERT="$SIGN_CERT" BUNDLE="$BUNDLE" \
+    bash "$ROOT/build/build_fpk.sh" "$VER" "$FPK_ARG" "$OUT" "$ARCH"
 
 FPK="$OUT/Hindsight-${VER}-${ARCH}.fpk"
 [ -f "$FPK" ] || { echo "[sign] 没生成 $FPK" >&2; exit 1; }

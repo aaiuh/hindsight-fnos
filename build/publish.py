@@ -15,7 +15,7 @@ import sys
 KEEP_VERSIONS = 10
 
 CHANGELOG = (
-    "跟随上游 Hindsight {ver}。原生运行，不依赖 Docker；"
+    "跟随上游 Hindsight {ver}。安装包自带运行时，安装全程不联网；原生运行，不依赖 Docker；"
     "内置 PostgreSQL 与向量检索，onnx 语义嵌入 + flashrank 重排；"
     "含官方管理控制台（依赖应用 nodejs_v24，安装时自动装好）；"
     "支持飞牛应用备份与恢复。架构：{arches}。"
