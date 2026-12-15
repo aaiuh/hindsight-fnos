@@ -1,5 +1,7 @@
 #!/bin/bash
-### 安装时：下载运行时包（自带 python + venv + 模型 + 嵌入式 pg）并解开
+### 安装时：把自带运行时（或下载的运行时包）解开到 ${TRIM_APPDEST}/runtime
+### 离线包（BUNDLE=1 打）带 app/runtime.tar.zst，安装时直接解压、不联网；
+### 轻量包没有这个文件，才走测速下载 + 多源回退。
 ### 运行时可放在任意主机：包内 python 自带，venv 的路径在启动时自动改写
 set -euo pipefail
 
@@ -69,7 +71,18 @@ if [ -x "${DEST}/venv/bin/hindsight-api" ] && [ -f "${DEST}/.complete" ]; then
     mkdir -p "$DEST"
 fi
 
-command -v curl >/dev/null || { echo "[install] 缺少 curl" >&2; exit 1; }
+# 离线包自带的运行时随 app.tgz 解到 target 目录；有它就直接解压，不联网。
+BUNDLED="${TRIM_APPDEST}/runtime.tar.zst"
+BUNDLED_MODE=""
+if [ -f "$BUNDLED" ]; then
+    BUNDLED_MODE=1
+    TARBALL="$BUNDLED"
+    echo "[install] 包内自带运行时（$(numfmt --to=iec "$SIZE" 2>/dev/null || echo "$SIZE") 字节），跳过下载"
+fi
+
+if [ -z "$BUNDLED_MODE" ]; then
+    command -v curl >/dev/null || { echo "[install] 缺少 curl" >&2; exit 1; }
+fi
 
 mkdir -p "${TRIM_PKGTMP:-/tmp}" "$DEST"
 
@@ -121,7 +134,8 @@ fi
 
 verify_tarball() {
     [ -s "$TARBALL" ] || return 1
-    [ "$SHA" = "__SHA256__" ] && return 0
+    # 不能把「占位符」当哨兵：build_fpk 会把整个文件里的占位符替换成真值。
+    [ -n "$SHA" ] || return 0
     [ "$(sha256sum "$TARBALL" 2>/dev/null | awk '{print $1}')" = "$SHA" ]
 }
 
@@ -197,19 +211,30 @@ rank_sources() {
 }
 
 ok=0
-SORTED=$(rank_sources)
-while IFS= read -r u; do
-    [ -n "$u" ] || continue
-    if download "$u"; then ok=1; break; fi
-    echo "[install] 该源失败，换下一个"
-done <<< "$SORTED"
-[ "$ok" = "1" ] || { echo "[install] 所有下载源都失败，请检查网络后重试" >&2; exit 1; }
+if [ -z "$BUNDLED_MODE" ]; then
+    SORTED=$(rank_sources)
+    while IFS= read -r u; do
+        [ -n "$u" ] || continue
+        if download "$u"; then ok=1; break; fi
+        echo "[install] 该源失败，换下一个"
+    done <<< "$SORTED"
+    [ "$ok" = "1" ] || {
+        echo "[install] 所有下载源都失败，请检查网络后重试" >&2
+        printf 'runtime-download: 所有下载源都失败（%s）\n' "$RUNTIME_FILE" \
+            > "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null || true
+        exit 1
+    }
+fi
 
 actual_sha=$(sha256sum "$TARBALL" | awk '{print $1}')
-if [ "$SHA" != "__SHA256__" ] && [ "$actual_sha" != "$SHA" ]; then
+if [ -n "$SHA" ] && [ "$actual_sha" != "$SHA" ]; then
     echo "[install] sha256 不匹配" >&2
     echo "         期望 $SHA" >&2
     echo "         实际 $actual_sha" >&2
+    if [ -n "$BUNDLED_MODE" ]; then
+        printf 'package-integrity: 包内自带运行时 sha256 不匹配，请重新下载安装包\n' \
+            > "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null || true
+    fi
     exit 1
 fi
 echo "[install] sha256 校验通过（$actual_sha）"
@@ -226,7 +251,12 @@ fi
 touch "${DEST}/.complete"
 # 记录运行时版本，供下次升级判断能否复用（没有这个标记就得重下 630 MB）
 printf '%s\n' "$RUNTIME_VER" > "${DEST}/.runtime-version"
-rm -f "$TARBALL"
+if [ -n "$BUNDLED_MODE" ]; then
+    # 已经解压完，压包不必留在 target 里（省下与运行时等大的空间）；重装时新的 app/ 会再带一份
+    rm -f "$BUNDLED"
+else
+    rm -f "$TARBALL"
+fi
 
 mkdir -p "${TRIM_PKGVAR}/tmp" "${TRIM_PKGVAR}/.pg0"
 

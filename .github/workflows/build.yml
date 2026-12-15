@@ -217,6 +217,26 @@ jobs:
           case "$ARCH" in arm) SUF="-arm" ;; *) SUF="" ;; esac
           bash build/build_fpk.sh "$VER" "dist/hindsight-runtime-${VER}${SUF}.tar.zst" dist "$ARCH"
 
+      - name: 打离线包（自带运行时，断网也能装）
+        run: |
+          set -euo pipefail
+          case "$ARCH" in arm) SUF="-arm" ;; *) SUF="" ;; esac
+          BUNDLE=1 bash build/build_fpk.sh "$VER" "dist/hindsight-runtime-${VER}${SUF}.tar.zst" dist-offline "$ARCH"
+
+      - name: 自检：离线包确实带了运行时且 sha256 与 meta 一致
+        run: |
+          set -euo pipefail
+          FPK="dist-offline/Hindsight-${VER}-${ARCH}.fpk"
+          [ -f "$FPK" ] || { echo "::error::没产出离线包 $FPK"; exit 1; }
+          case "$ARCH" in arm) SUF="-arm" ;; *) SUF="" ;; esac
+          WANT=$(grep '^sha256=' "dist/runtime-${VER}${SUF}.meta" | cut -d= -f2)
+          GOT=$(tar xzf "$FPK" -O app.tgz | tar xzf - -O runtime.tar.zst | sha256sum | awk '{print $1}')
+          if [ "$GOT" != "$WANT" ]; then
+            echo "::error::离线包内 runtime.tar.zst 的 sha256 与 meta 不一致（$GOT ≠ $WANT）"
+            exit 1
+          fi
+          echo "  离线包 $(numfmt --to=iec "$(stat -c %s "$FPK")")，runtime sha256 与 meta 一致 ✅"
+
       - name: 自检：包内不得含字节码缓存
         run: |
           set -euo pipefail
@@ -409,6 +429,8 @@ jobs:
           case "$ARCH" in arm) SUF="-arm" ;; *) SUF="" ;; esac
           RT="dist/hindsight-runtime-${VER}${SUF}.tar.zst"
           RT_SIZE=$(du -h "$RT" | cut -f1)
+          # 离线包按固定后缀发布，方便下载时一眼分辨（自带运行时，安装不联网）
+          cp -f "dist-offline/Hindsight-${VER}-${ARCH}.fpk" "dist-offline/Hindsight-${VER}-${ARCH}-offline.fpk"
 
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             {
@@ -420,6 +442,7 @@ jobs:
               echo "- 架构：x86（Intel/AMD）与 arm（ARM64）；**ARM 包尚未在真机验证**"
               echo
               echo "安装包很小，运行时约 ${RT_SIZE} 在安装时自动下载。"
+              echo "想离线安装（不联网）请下 \`Hindsight-${VER}-${ARCH}-offline.fpk\`：已把运行时打进包里，安装全程不联网。"
             } > "$RUNNER_TEMP/notes.md"
             # 两个架构并行，谁都可能先建：已存在就跳过
             gh release create "$TAG" --title "Hindsight ${VER} 飞牛原生版" \
@@ -427,7 +450,8 @@ jobs:
           fi
 
           META="dist/runtime-${VER}${SUF}.meta"
-          gh release upload "$TAG" "dist/Hindsight-${VER}-${ARCH}.fpk" "$RT" "$META" --clobber
+          gh release upload "$TAG" "dist/Hindsight-${VER}-${ARCH}.fpk" "$RT" "$META" \
+            "dist-offline/Hindsight-${VER}-${ARCH}-offline.fpk" --clobber
 
       - name: 保留构建产物
         if: always()
